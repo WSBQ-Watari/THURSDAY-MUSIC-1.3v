@@ -92,10 +92,10 @@ Only capabilities verified directly in the source tree are listed below, grouped
 
 | Platform | Status | Source |
 | --- | --- | --- |
-| **Android (8.0+ / API 26)** | Maintained in this repo | Official site: [thursdaymusic.vercel.app](https://thursdaymusic.vercel.app) · Build locally or download CI artifacts from **Actions** |
+| **Android (8.0+ / API 26)** | Maintained in this repo | [GitHub Releases (`v1.3`)](https://github.com/WSBQ-Watari/THURSDAY-MUSIC-1.3v/releases/tag/v1.3) · [thursdaymusic.vercel.app](https://thursdaymusic.vercel.app) |
 | **Windows (Desktop)** | Separate companion client (not in this repo) | [desktop-thursdaymusic.vercel.app](https://desktop-thursdaymusic.vercel.app) |
 
-No GitHub Releases have been published yet in this repository. Do not install APKs from untrusted mirrors; when official releases are published, verify their SHA-256 checksums.
+Only install APKs from official GitHub Releases or [thursdaymusic.vercel.app](https://thursdaymusic.vercel.app), and verify the SHA-256 checksum listed in `SHA256SUMS.txt`.
 
 ---
 

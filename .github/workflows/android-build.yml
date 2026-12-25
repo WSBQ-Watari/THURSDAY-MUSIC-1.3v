@@ -58,6 +58,20 @@ jobs:
           chmod +x gradlew
           ./gradlew :core:testDebugUnitTest :lyrics:testDebugUnitTest :unison:test :app:testUniversalGmsDebugUnitTest
 
+      - name: Generate CI debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg RSA \
+              -validity 10000
+          fi
+
       - name: Build Universal FOSS Debug APK
         run: |
           chmod +x gradlew
