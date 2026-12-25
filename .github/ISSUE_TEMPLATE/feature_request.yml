@@ -1,27 +1,42 @@
 name: Feature Request
-description: Propose a new feature or enhancement for Echo Music
+description: Propose a new feature or enhancement for Thursday Music
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
-      value: "Please detail the feature you would like to see implemented."
+      value: "Please describe your idea clearly. Check [ROADMAP.md](https://github.com/WSBQ-Watari/THURSDAY-MUSIC-1.3v/blob/main/ROADMAP.md) first to see if it is already tracked."
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Playback & Queue
+        - Lyrics & Translation
+        - UI / Design
+        - Thursday Connect (LAN Sync)
+        - Audio DSP / USB DAC
+        - Library & Offline Downloads
+        - Thursday Find (Recognition)
+        - Build / Packaging / Docs
+        - Other
+    validations:
+      required: true
   - type: textarea
     id: description
     attributes:
       label: Feature Description
-      description: A clear and concise description of the feature or enhancement.
+      description: Clear summary of the proposed feature or improvement.
     validations:
       required: true
   - type: textarea
     id: use_case
     attributes:
       label: Use Case / Rationale
-      description: Explain why this feature is beneficial and how it improves the application.
+      description: What problem does this solve?
     validations:
       required: true
   - type: textarea
     id: alternatives
     attributes:
-      label: Proposed Implementation / Alternatives
-      description: Any ideas on how to implement this, or alternative solutions you have considered.
+      label: Proposed Implementation / Alternatives (Optional)

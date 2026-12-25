@@ -1,6 +1,5 @@
 version: 2
 updates:
-  # Enable updates for Gradle/Android dependencies
   - package-ecosystem: "gradle"
     directory: "/"
     schedule:
@@ -8,12 +7,17 @@ updates:
     open-pull-requests-limit: 10
     labels:
       - "dependencies"
-      
-  # Enable updates for GitHub Actions workflows
+    groups:
+      gradle-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "monthly"
+    open-pull-requests-limit: 5
     labels:
       - "dependencies"
       - "github_actions"

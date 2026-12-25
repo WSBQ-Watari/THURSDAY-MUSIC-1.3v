@@ -1,144 +1,85 @@
-# Privacy Policy for Thursday Music App
+# Privacy Policy — Thursday Music
 
-## Introduction
+**Last updated:** 2026-12-25
 
-Thursday Music ("we," "our," or "us") is committed to protecting your privacy. This Privacy Policy explains how we collect, use, disclose, and safeguard your information when you use our mobile application (the "App").
+This Privacy Policy describes how **Thursday Music** ("the App") handles information when you use the Android application maintained by **Parvv** (`WSBQ-Watari`).
 
-## Information We Collect
-
-### 1. Personal Information
-- **Account Information**: When you log in to Spotify or YouTube, we may collect your username and basic profile information
-- **Usage Data**: We collect information about how you use the App, including:
-  - Songs played, paused, and skipped
-  - Playlists created and modified
-  - Search queries
-  - App settings and preferences
-  - Screen views and user interactions
-
-### 2. Device Information
-- **Device Details**: Device model, operating system version, and unique device identifiers
-- **App Performance**: Crash reports and performance metrics to improve app stability
-- **Network Information**: IP address and network type for analytics purposes
-
-### 3. Music Data
-- **Local Music Library**: Access to your device's music files for playback
-- **Streaming Data**: Information about songs streamed from YouTube Music and Spotify
-- **Playlist Data**: Your created playlists and song collections
-
-## How We Use Your Information
-
-### 1. App Functionality
-- Provide music streaming and playback services
-- Manage your playlists and music library
-- Sync your preferences across devices
-- Enable search and discovery features
-
-### 2. Analytics and Improvement
-- **Google Analytics Firebase**: We use Firebase Analytics to understand app usage patterns and improve user experience
-- **Crash Reporting**: We collect crash reports to identify and fix bugs
-- **Performance Monitoring**: We monitor app performance to ensure smooth operation
-
-### 3. Personalization
-- Recommend music based on your listening habits
-- Customize the app interface according to your preferences
-- Remember your settings and preferences
-
-## Data Sharing and Disclosure
-
-### 1. Third-Party Services
-- **YouTube Music**: We integrate with YouTube Music for streaming content
-- **Spotify**: We integrate with Spotify for music streaming and lyrics
-- **Google Analytics**: We share anonymized usage data with Google Analytics Firebase
-
-### 2. No Sale of Personal Data
-We do not sell, trade, or rent your personal information to third parties for marketing purposes.
-
-### 3. Legal Requirements
-We may disclose your information if required by law or to protect our rights and safety.
-
-## Data Storage and Security
-
-### 1. Local Storage
-- Your music playlists and preferences are stored locally on your device
-- We use secure local storage to protect your data
-
-### 2. Cloud Storage
-- Some data may be synced to cloud services (Spotify, YouTube) as per their privacy policies
-- We use industry-standard security measures to protect your data
-
-### 3. Data Retention
-- We retain analytics data for up to 2 years
-- Local app data is retained until you uninstall the app or clear app data
-
-## Your Rights and Choices
-
-### 1. Data Access
-- You can view your data through the app settings
-- You can export your playlists and preferences
-
-### 2. Data Deletion
-- Uninstalling the app will remove all local data
-- You can clear app data through device settings
-- Contact us to request deletion of any stored data
-
-### 3. Privacy Controls
-- You can disable analytics in app settings
-- You can control which services you connect to
-- You can manage permissions through your device settings
-
-## Third-Party Services
-
-### 1. YouTube Music
-- **Privacy Policy**: [YouTube Privacy Policy](https://policies.google.com/privacy)
-- **Data Collection**: YouTube may collect data about your music preferences and usage
-
-### 2. Spotify
-- **Privacy Policy**: [Spotify Privacy Policy](https://www.spotify.com/legal/privacy-policy/)
-- **Data Collection**: Spotify may collect data about your listening habits
-
-### 3. Google Analytics Firebase
-- **Privacy Policy**: [Google Privacy Policy](https://policies.google.com/privacy)
-- **Data Collection**: Google collects anonymized usage analytics
-
-## Children's Privacy
-
-Our App is not intended for children under 13 years of age. We do not knowingly collect personal information from children under 13.
-
-## International Users
-
-If you are using our App from outside the United States, please note that your information may be transferred to, stored, and processed in the United States where our servers are located.
-
-## Changes to This Privacy Policy
-
-We may update this Privacy Policy from time to time. We will notify you of any changes by:
-- Posting the new Privacy Policy in the App
-- Updating the "Last Updated" date
-- Sending you a notification if significant changes are made
-
-## Contact Us
-
-If you have any questions about this Privacy Policy or our data practices, please contact us:
-
-- **GitHub**: [https://github.com/WSBQ-Watari/](https://github.com/WSBQ-Watari/)
-- **Website**: [https://parvv.vercel.app](https://parvv.vercel.app)
-
-## Data Protection Compliance
-
-This Privacy Policy complies with:
-- **GDPR** (General Data Protection Regulation) for EU users
-- **CCPA** (California Consumer Privacy Act) for California users
-- **PIPEDA** (Personal Information Protection and Electronic Documents Act) for Canadian users
-
-## Summary
-
-- We collect minimal personal information necessary for app functionality
-- We use Google Analytics Firebase for app improvement
-- We integrate with YouTube Music and Spotify for music streaming
-- We do not sell your personal data
-- You have control over your data and privacy settings
-- We are committed to protecting your privacy and being transparent about our practices
+Thursday Music is open-source software built primarily for local playback and direct client-side integrations. It does **not** operate a centralized Thursday Music user-tracking backend or sell personal data.
 
 ---
 
-**By using Thursday Music, you agree to the collection and use of information in accordance with this Privacy Policy.**
+## 1. Data Stored Locally on Your Device
 
+The following data is stored on your device (Room database, DataStore Preferences, and SharedPreferences):
+
+- Local library, playlists, playback queue, listening history, and Thursday Wrapped statistics
+- App preferences, theme settings, EQ profiles, and cached media/downloads
+- Session credentials and API keys you choose to enter or sign in with (YouTube Music cookies/visitor data, Spotify session cookies/tokens, Discord OAuth or user tokens, Navidrome/Jellyfin server credentials, and user-supplied AI/translation API keys)
+- LAN pairing metadata (`lan_sync_prefs`) when using Thursday Connect
+
+You can clear all local data at any time by clearing app storage in Android settings or uninstalling the App.
+
+---
+
+## 2. External Services & Data Transmitted
+
+Depending on which **build flavor** (`foss` vs `gms`) and **features** you enable, the App communicates directly with the following third-party services:
+
+### Build-Flavor Telemetry (`gms` builds with Firebase only)
+- **Firebase Analytics & Crashlytics (`gms` only):** Usage events, device/OS metadata, and crash stack traces when Firebase is configured (`app/google-services.json`). Excluded from default `foss` builds.
+- **Firebase Authentication & Realtime Database (`gms` only):** Used if optional Thursday cloud auth/sync features are active.
+
+### Streaming & Account Integrations
+- **YouTube Music / Google (InnerTube, BotGuard, Piped/RYD/SponsorBlock):** Streams audio/video, fetches metadata, and uses your Google/YouTube Music session if you sign in. SponsorBlock and Return YouTube Dislike receive video IDs when enabled.
+- **Spotify (optional):** If connected, accesses your playlists/library using web session cookies or tokens.
+- **JioSaavn / Monochrome (optional extra audio sources):** Sends track search queries when extra audio sources are enabled.
+- **Navidrome / Jellyfin (optional):** Connects only to the self-hosted server URL you configure.
+- **Apple Music / iTunes / Tidal / artwork helpers:** Fetches album/artist artwork, canvas videos, and metadata.
+
+### Recognition, Lyrics & Scrobbling
+- **Shazam (Thursday Find):** When you trigger audio recognition, sends a generated audio fingerprint derived from your microphone input to Shazam endpoints. Raw microphone audio is not stored permanently by the App.
+- **Lyrics Providers:** Sends the active song title, artist, album, duration, or video ID to enabled providers (`lrclib.net`, `kugou.com`, `lyrics.paxsenix.org`, `lyrics-api.boidu.dev`, `api-lyrics.simpmusic.org`, `vivi-yt-music-server.onrender.com`, `unison.boidu.dev`, and configured `YouLyPlus` instances).
+- **Last.fm & ListenBrainz (optional):** Sends scrobble/now-playing metadata and taste queries when configured.
+- **Discord Rich Presence (optional):** Connects to Discord's gateway/API to publish listening status when enabled.
+
+### AI, Weather & Real-Time Features
+- **AI Translation & Playlist Providers (optional):** Sends lyrics lines or playlist prompts to whichever provider you configure (e.g., OpenRouter, OpenAI, Anthropic, Gemini, Mistral, DeepL, Groq, or a custom endpoint) using your API key.
+- **Location & Weather Context (optional):** If enabled, uses Android location permissions or IP geolocation (`ipwho.is`, `ipapi.co`) and weather APIs (`api.open-meteo.com`) to supply mood/weather context.
+- **Listen Together (optional):** Connects to third-party WebSocket relay servers when you join or host a shared session.
+- **Thursday Connect (LAN Sync):** Communicates peer-to-peer over your local Wi-Fi network (or USB ADB forwarding). Currently, paired sync payloads may include connected account/playlist data over local HTTP — see [docs/SECURITY_AND_COMPLIANCE.md](docs/SECURITY_AND_COMPLIANCE.md) for current caveats.
+
+### Updates & Remote Config
+- **GitHub / AutoEq / static config endpoints:** Fetches update metadata, headphone EQ presets, and player solver/config metadata where enabled.
+
+---
+
+## 3. Permissions Used
+
+The App requests only permissions required for enabled features, such as Internet/network state, foreground media/playback services, notifications, optional `RECORD_AUDIO` (Thursday Find), optional location (weather AI context), local media/storage access, and `REQUEST_INSTALL_PACKAGES` (`gms`/self-updater builds only — removed in `foss`).
+
+---
+
+## 4. Data Sharing & Sale
+
+Thursday Music does **not** sell, rent, or trade your personal data to advertisers or data brokers. Third-party services you choose to use process data under their own privacy policies:
+
+- Google / YouTube / Firebase: [policies.google.com/privacy](https://policies.google.com/privacy)
+- Spotify: [spotify.com/legal/privacy-policy](https://www.spotify.com/legal/privacy-policy/)
+- Discord: [discord.com/privacy](https://discord.com/privacy)
+- Last.fm: [last.fm/legal/privacy](https://www.last.fm/legal/privacy)
+
+---
+
+## 5. Children's Privacy
+
+Thursday Music is not directed to children under 13 and does not knowingly collect personal information from children under 13.
+
+---
+
+## 6. Changes & Contact
+
+Updates to this policy will be reflected in this file with a revised "Last updated" date.
+
+- **Website:** [thursdaymusic.vercel.app](https://thursdaymusic.vercel.app)
+- **Developer:** [parvv.vercel.app](https://parvv.vercel.app)
+- **GitHub:** [github.com/WSBQ-Watari](https://github.com/WSBQ-Watari)

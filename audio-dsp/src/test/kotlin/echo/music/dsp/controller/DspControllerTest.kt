@@ -26,11 +26,11 @@ class DspControllerTest {
 
   @Test
   fun testCreateAndReleaseProcessors() {
-    val trio = controller.createProcessors()
+    val processors = controller.createProcessors()
     assertTrue(controller.isInitialized())
-    assertEquals(3, controller.getAudioProcessors().size)
+    assertEquals(4, controller.getAudioProcessors().size)
 
-    controller.releaseProcessors(trio)
+    controller.releaseProcessors(processors)
     assertFalse(controller.isInitialized())
   }
 

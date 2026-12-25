@@ -96,7 +96,7 @@ object InnerTubeXResolver {
         .onFailure { if (it is CancellationException) throw it }
         .onFailure { Timber.tag(TAG).w("InnerTubeX warm-up failed: ${it.message}") }
         .onSuccess {
-          Timber.tag(TAG).d(TAG, "InnerTubeX warmed in ${SystemClock.elapsedRealtime() - start}ms")
+          Timber.tag(TAG).d("InnerTubeX warmed in ${SystemClock.elapsedRealtime() - start}ms")
         }
     }
   }

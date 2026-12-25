@@ -1,47 +1,66 @@
 name: Bug Report
-description: Submit a bug report to help improve Echo Music
+description: Report a reproducible bug in Thursday Music (Android)
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: "Please provide detailed information about the issue you are experiencing."
+      value: |
+        Thanks for reporting an issue. Please do **not** paste API keys, OAuth tokens, cookies, or personal credentials.
+        For **security vulnerabilities**, see [SECURITY.md](https://github.com/WSBQ-Watari/THURSDAY-MUSIC-1.3v/blob/main/SECURITY.md) instead of opening a public issue.
+  - type: dropdown
+    id: flavor
+    attributes:
+      label: Build Flavor
+      description: Which variant are you running?
+      options:
+        - FOSS (default)
+        - GMS
+        - Built from source / Unknown
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App Version
+      description: Found in Settings → About.
+      placeholder: "1.3 (173)"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device & Android Version
+      description: Device model and Android OS version.
+      placeholder: Pixel 8, Android 15
+    validations:
+      required: true
   - type: textarea
     id: description
     attributes:
       label: Description
       description: A clear and concise description of the bug.
-      placeholder: Describe the issue...
     validations:
       required: true
   - type: textarea
     id: reproduce
     attributes:
       label: Steps to Reproduce
-      description: Steps to consistently reproduce the behavior.
       placeholder: |
         1. Go to '...'
-        2. Click on '...'
-        3. See error
+        2. Tap '...'
+        3. Observe error
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
       label: Expected Behavior
-      description: What you expected to happen.
-    validations:
-      required: true
-  - type: input
-    id: device
-    attributes:
-      label: Device Information
-      description: Device model and Android version.
-      placeholder: Pixel 7, Android 14
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Crash Logs (Optional)
-      description: Relevant stack traces or logcat output.
+      label: Logs / Stack Trace (Optional)
+      description: Remove any personal cookies, tokens, or account identifiers before pasting.
+      render: text

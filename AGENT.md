@@ -1,3 +1,5 @@
+> **Outdated document notice (2026-12-25):** Parts of this legacy upstream Echo Music guide are stale (for example: `applicationId` is `com.parvv.thursdaymusic`, `foss` is still the default flavor, `compileSdk = 37` / `NDK 28.2.13676358`, Room schemas live in `core/schemas/`, and 22 Gradle modules + 3 Rust crates exist). Refer to [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) as the current source of truth.
+
 # AGENT.md - Echo Music
 
 Context file for AI agents (Antigravity, Claude Code, etc.) working in this repo.

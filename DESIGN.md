@@ -1,3 +1,5 @@
+> **Note (2026-12-25):** Legacy upstream Echo Music design notes; kept for reference. Thursday Music follows a minimal, modern, music-focused identity.
+
 # Echo Music Design Guidelines
 
 Echo Music follows a **custom, modern aesthetic** that blends some Material Design principles with unique, iOS-inspired patterns. 

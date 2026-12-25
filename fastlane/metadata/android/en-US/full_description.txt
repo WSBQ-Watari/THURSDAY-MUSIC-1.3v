@@ -1,11 +1,12 @@
-Echo Music delivers a seamless, premium listening experience by leveraging YouTube Music's vast library — without the ads. It adds powerful extras including offline downloads, real-time synchronized lyrics, and environment-aware music recognition.
+Thursday Music is a modern, open-source Android music player focused on clean design, fast playback, and deep audio customization.
 
 Features:
-* Ad-Free — Stream without any interruptions.
-* Seamless Playback — Switch effortlessly between audio-only and video modes.
-* Background Playback — Listen while using other apps or with the screen off.
-* Offline Mode — Download tracks, albums, and playlists via a dedicated download manager.
-* Echo Find — Identify songs playing around you using advanced audio recognition.
-* Multiple Lyric Animations — Choose from various lyric display styles with word-by-word synchronization.
-* Smart Recommendations — Personalized suggestions based on your listening history.
-* Echo Brain — An intelligent, on-device engine that analyzes your listening momentum and auto-injects perfectly aligned tracks into your queue.
+* Ad-free streaming and background audio/video playback
+* Offline downloads and smart caching for frequently played songs
+* 9 synchronized lyrics providers with optional AI translation
+* Native Rust DSP (parametric EQ, stereo widener, spatial reverb) and bit-perfect USB DAC output
+* Thursday Find ambient music recognition
+* Local Taste Engine recommendations and Music Flow swipe discovery
+* Thursday Connect local Wi-Fi continuity with the companion desktop client
+* Thursday Wrapped listening recaps and share cards
+* FOSS (no Google Play Services) and GMS build flavors

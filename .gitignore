@@ -10,9 +10,6 @@
 local.properties
 .kotlin/
 
-# Mac
-.DS_Store
-
 # build folders
 build/
 app/build/
@@ -26,10 +23,8 @@ lastfm/build/
 lastfm-empty/build/
 */build/
 
-# Gradle
+# Gradle & Kotlin caches
 .gradle/
-
-# Kotlin Multiplatform
 /.kotlin
 
 # Logs
@@ -43,8 +38,11 @@ PixelMusic-main/
 # Rust build artifacts
 rust/target/
 
-# Signing keys and local secrets (never commit)
+# Signing keys, certificates, and local secrets (never commit)
 *.jks
 *.keystore
+*.p12
+*.pem
+*.key
+secrets.properties
 app/google-services.json
-

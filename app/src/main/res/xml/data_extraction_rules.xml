@@ -8,6 +8,9 @@
             domain="file"
             path="./download" />
         <exclude
+            domain="file"
+            path="datastore/" />
+        <exclude
             domain="database"
             path="exoplayer_internal.db" />
         <exclude
@@ -18,7 +21,13 @@
             path="jellyfin_prefs.xml" />
         <exclude
             domain="sharedpref"
-            path="automotive_artwork_secret.xml" />
+            path="lan_sync_prefs.xml" />
+        <exclude
+            domain="sharedpref"
+            path="innertubex_player_config.xml" />
+        <exclude
+            domain="sharedpref"
+            path="automotive_artwork.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude
@@ -28,6 +37,9 @@
             domain="file"
             path="./download" />
         <exclude
+            domain="file"
+            path="datastore/" />
+        <exclude
             domain="database"
             path="exoplayer_internal.db" />
         <exclude
@@ -38,6 +50,12 @@
             path="jellyfin_prefs.xml" />
         <exclude
             domain="sharedpref"
-            path="automotive_artwork_secret.xml" />
+            path="lan_sync_prefs.xml" />
+        <exclude
+            domain="sharedpref"
+            path="innertubex_player_config.xml" />
+        <exclude
+            domain="sharedpref"
+            path="automotive_artwork.xml" />
     </device-transfer>
 </data-extraction-rules>

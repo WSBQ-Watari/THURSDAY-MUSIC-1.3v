@@ -2,65 +2,83 @@
 
 ## Supported Versions
 
-We release patches for security vulnerabilities in the following versions:
+Security fixes are maintained on the current release line only:
 
 | Version | Supported |
-| ------- | --------- |
-| 1.3.x   | Yes       |
-| 1.4.x   | Yes       |
-| < 1.3   | No        |
+| --- | --- |
+| 1.3.x | Yes |
+| < 1.3 | No |
+
+---
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in Thursday Music, please report it responsibly:
+Please do **not** open a public GitHub issue for security vulnerabilities.
 
-1. **Do NOT** create a public GitHub issue
-2. Contact via: [https://parvv.vercel.app](https://parvv.vercel.app)
-3. Include the following information:
-   - Description of the vulnerability
-   - Steps to reproduce
-   - Potential impact
-   - Any suggested fixes
+Instead, report issues privately via:
 
-## Security Best Practices
+1. **GitHub Private Vulnerability Reporting** (Security → Advisories → *Report a vulnerability*, once enabled on the repository), or
+2. **Direct contact:** [parvv.vercel.app](https://parvv.vercel.app)
 
-### For Developers
+Please include:
 
-- **Never commit sensitive files**: API keys, tokens, and credentials should never be committed to version control
-- **Use environment variables**: Store sensitive configuration in environment variables or secure properties files
-- **Regular updates**: Keep dependencies updated to patch security vulnerabilities
-- **Code review**: All code changes should be reviewed before merging
+- A clear description of the vulnerability and affected file/component
+- Steps to reproduce (or a proof of concept)
+- Potential impact and affected flavor (`foss`, `gms`, or both)
+- Any suggested fix or mitigation
 
-### For Users
+Avoid including live user tokens, personal cookies, or third-party account credentials in your report.
 
-- **Download from official sources**: Only download APKs from official releases or trusted sources
-- **Keep the app updated**: Install updates promptly to receive security patches
-- **Review permissions**: Be aware of the permissions the app requests
+---
 
-## Sensitive Information
+## Known Security & Hardening Items
 
-The following files contain sensitive information and should never be committed:
+Thursday Music documents known architectural and security limitations transparently while remediation is underway. See [docs/SECURITY_AND_COMPLIANCE.md](docs/SECURITY_AND_COMPLIANCE.md) for the full technical breakdown, including:
 
-- `google-services.json` - Firebase configuration with API keys
-- `local.properties` - Local development configuration
-- `*.keystore` / `*.jks` - App signing keys
-- `secrets.properties` - API keys and secrets
-- `**/assets/po_token.html` - YouTube authentication tokens
+- Hardcoded Last.fm credentials in `app/build.gradle.kts` (rotation and externalization pending)
+- LAN Sync (`LanSyncManager.kt`) plaintext HTTP and `/v1/sync` authentication hardening (requires coordinated Android + Desktop update)
+- Global cleartext traffic enabled in `network_security_config.xml`
+- Android Auto Backup exclusion gaps for DataStore and SharedPreferences
+- Self-updater HTTPS enforcement added; cryptographic APK checksum/signature verification planned
+- Discord raw user-token WebView flow and third-party music service ToS considerations
 
-## Data Privacy
+---
 
-Thursday Music is committed to user privacy:
+## Sensitive Files (Never Commit)
 
-- **No personal data collection**: We do not collect personal information
-- **Local storage**: User data is stored locally on the device
-- **Analytics**: We collect minimal usage data and crash reports through Firebase Analytics to improve app stability and enhance the overall user experience
-- **Open source**: All code is available for review
+- `*.jks`, `*.keystore`, `*.p12`, `*.key`, `*.pem` — signing keys and certificates
+- `app/google-services.json` — Firebase project configuration
+- `local.properties` — local SDK path and optional OAuth/API keys
+- `secrets.properties` — local secret overrides
+- Personal API keys in `gradle.properties` (store personal keys in `~/.gradle/gradle.properties` instead)
 
-## Contact
+*(Note: `app/src/main/assets/po_token.html` is a static client-side BotGuard helper harness tracked in git; it does not contain static user credentials.)*
 
-For security-related questions or to report vulnerabilities:
+---
 
-- Website: [https://parvv.vercel.app](https://parvv.vercel.app)
-- GitHub: [https://github.com/WSBQ-Watari/](https://github.com/WSBQ-Watari/)
+## Privacy Summary
 
-Thank you for helping keep Thursday Music secure!
+Thursday Music stores library, playlist, and preference data primarily on-device, but several features communicate with external services:
+
+- **Default `foss` builds** exclude Firebase Analytics, Firebase Crashlytics, Firebase Auth, Firebase Realtime Database, Google Cast, and Play Services Location.
+- **`gms` builds** (when configured with Firebase) collect app analytics, crash diagnostics, and optional cloud auth/sync data.
+- **Third-party integrations** (YouTube Music, Spotify, Discord, lyrics providers, Shazam recognition, Last.fm/ListenBrainz, IP/weather services, Listen Together relays, and user-configured AI providers) receive metadata required for those features.
+
+See [PRIVACY_POLICY.md](PRIVACY_POLICY.md) for complete, accurate disclosures.
+
+---
+
+## Developer Guidelines
+
+- Never commit secrets, signing passwords, or OAuth tokens.
+- Prefer `System.getenv(...)` or local, gitignored properties for credentials.
+- Use HTTPS for external network calls and avoid logging tokens, cookies, or session IDs.
+- Verify dependency integrity and review Pull Requests carefully before merging.
+
+---
+
+## User Guidelines
+
+- Only install APKs from [thursdaymusic.vercel.app](https://thursdaymusic.vercel.app), verified GitHub Releases, or builds you compile yourself.
+- Review runtime permissions (microphone for Thursday Find, location for optional weather context, storage/media for local playback).
+- Keep the app updated to receive security patches.

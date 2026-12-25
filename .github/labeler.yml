@@ -1,25 +1,66 @@
 ui:
   - changed-files:
-      - any-glob-to-any-file: 'app/src/main/kotlin/com/music/echo/ui/**/*'
+      - any-glob-to-any-file:
+          - 'app/src/main/kotlin/com/music/echo/ui/**/*'
+          - 'app/src/main/res/**/*'
 
 player:
   - changed-files:
-      - any-glob-to-any-file: 'app/src/main/kotlin/com/music/echo/ui/player/**/*'
-      - any-glob-to-any-file: 'app/src/main/kotlin/com/music/echo/playback/**/*'
+      - any-glob-to-any-file:
+          - 'app/src/main/kotlin/com/music/echo/ui/player/**/*'
+          - 'app/src/main/kotlin/com/music/echo/playback/**/*'
+          - 'app/src/main/kotlin/echo/music/iad1tya/playback/**/*'
+          - 'playback/**/*'
+
+audio:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'audio-dsp/**/*'
+          - 'dsp-core/**/*'
+          - 'usbaudio/**/*'
+          - 'rust/**/*'
+
+lyrics:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'lyrics/**/*'
+          - 'lrclib/**/*'
+          - 'kugou/**/*'
+          - 'betterlyrics/**/*'
+          - 'simpmusic/**/*'
+          - 'youlyplus/**/*'
+          - 'paxsenixlyrics/**/*'
+          - 'unison/**/*'
 
 core:
   - changed-files:
-      - any-glob-to-any-file: 'core/**/*'
-      - any-glob-to-any-file: 'app/src/main/kotlin/com/music/echo/data/**/*'
-      - any-glob-to-any-file: 'app/src/main/kotlin/com/music/echo/viewmodels/**/*'
+      - any-glob-to-any-file:
+          - 'core/**/*'
+          - 'domain/**/*'
+          - 'metadata/**/*'
+          - 'innertube/**/*'
+          - 'app/src/main/kotlin/com/music/echo/data/**/*'
+          - 'app/src/main/kotlin/echo/music/iad1tya/data/**/*'
+          - 'app/src/main/kotlin/com/music/echo/viewmodels/**/*'
+
+docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - '*.md'
+          - 'docs/**/*'
+          - 'fastlane/**/*'
 
 build:
   - changed-files:
-      - any-glob-to-any-file: 'build.gradle.kts'
-      - any-glob-to-any-file: '**/build.gradle.kts'
-      - any-glob-to-any-file: 'gradle/**/*'
-      - any-glob-to-any-file: 'gradle.properties'
+      - any-glob-to-any-file:
+          - 'build.gradle.kts'
+          - 'settings.gradle.kts'
+          - '**/build.gradle.kts'
+          - 'gradle/**/*'
+          - 'gradle.properties'
+          - 'gradle.properties.template'
 
 workflow:
   - changed-files:
-      - any-glob-to-any-file: '.github/workflows/**/*'
+      - any-glob-to-any-file:
+          - '.github/**/*'

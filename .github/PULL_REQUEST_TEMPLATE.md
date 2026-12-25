@@ -1,19 +1,20 @@
-## Description
-<!-- Describe your changes in detail -->
-<!-- What is the purpose of this PR? Are there any background contexts we should know? -->
+## Summary
+<!-- What changed and why? Keep PRs focused on a single concern. -->
 
 ## Related Issues
-<!-- Link any related issues here. Use "Fixes #<issue_number>" or "Resolves #<issue_number>" -->
+<!-- Example: Fixes #123 -->
 
-## Screenshots / Screen Recordings
-<!-- If your changes affect the UI, please provide before/after screenshots or a short screen recording. -->
-<!-- Without visual proof, UI changes are much harder to review. -->
+## Flavors Affected
+- [ ] `foss`
+- [ ] `gms`
+- [ ] Documentation / CI only
 
-## Testing Checklist
-- [ ] I have tested these changes on a physical device or emulator.
-- [ ] My code follows the project's coding standards (`./gradlew spotlessApply`).
-- [ ] I have checked for any build errors or warnings.
-- [ ] New and existing tests pass locally.
+## Screenshots / Recordings
+<!-- Required for UI changes (before/after preferred). Remove if not applicable. -->
 
-## Additional Context
-<!-- Add any other context about the pull request here. -->
+## Checklist
+- [ ] I ran relevant unit tests locally (`:core:testDebugUnitTest`, `:lyrics:testDebugUnitTest`, `:app:testUniversalGmsDebugUnitTest`, or affected module tests).
+- [ ] I checked formatting (`./gradlew spotlessCheck` or `./gradlew spotlessApply`).
+- [ ] I did **not** commit secrets, API keys, `google-services.json`, keystores, or personal `gradle.properties` values.
+- [ ] I updated documentation / `THIRD_PARTY_NOTICES.md` / Room migrations if applicable.
+- [ ] Upstream copyright headers and GPL-3.0 / Apache-2.0 notices are preserved.

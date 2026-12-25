@@ -228,7 +228,7 @@ fun ContentSettings(
   val (proxyUsername, onProxyUsernameChange) =
     rememberPreference(key = ProxyUsernameKey, defaultValue = "username")
   val (proxyPassword, onProxyPasswordChange) =
-    rememberPreference(key = ProxyPasswordKey, defaultValue = "password")
+    rememberPreference(key = ProxyPasswordKey, defaultValue = "")
   val (enableKugou, onEnableKugouChange) =
     rememberPreference(key = EnableKugouKey, defaultValue = true)
   val (enableLrclib, onEnableLrclibChange) =

@@ -1,156 +1,122 @@
 # Setup Instructions
 
-This document provides instructions for setting up the Echo Music project for development.
+This guide covers setting up the **Thursday Music** Android repository for local development.
+
+For deeper architecture notes, Rust native crate builds, and troubleshooting, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
+---
 
 ## Prerequisites
 
-- Android Studio (latest version recommended)
-- Android SDK (API level as specified in `build.gradle.kts`)
-- JDK 21
-- Git
+- **JDK 21**
+- **Android Studio** (latest stable recommended) or Android command-line SDK tools
+- **Android SDK** (`compileSdk 37`, `targetSdk 36`, `minSdk 26`)
+- **Android NDK `28.2.13676358`**
+- **Git**
 
-## Initial Setup
+---
 
-### 1. Clone the Repository
+## 1. Clone the Repository
 
 ```bash
-git clone https://github.com/EchoMusicApp/Echo-Music.git
-cd Echo-Music
+git clone https://github.com/WSBQ-Watari/THURSDAY-MUSIC-1.3v.git
+cd THURSDAY-MUSIC-1.3v
 ```
 
-### 2. Configure Local Properties
+---
 
-Create a `local.properties` file from the template:
+## 2. Configure `local.properties`
+
+Create `local.properties` from the template:
 
 ```bash
 cp local.properties.template local.properties
 ```
 
-Edit `local.properties` and set your Android SDK path:
+Set your Android SDK path:
 
 ```properties
 sdk.dir=/path/to/your/android/sdk
 ```
 
-**Example paths:**
+Examples:
 
-- macOS: `/Users/username/Library/Android/sdk`
-- Linux: `/home/username/Android/sdk`
-- Windows: `C:\\Users\\username\\AppData\\Local\\Android\\sdk`
+- **Windows:** `sdk.dir=C:\\Users\\<you>\\AppData\\Local\\Android\\Sdk`
+- **macOS:** `sdk.dir=/Users/<you>/Library/Android/sdk`
+- **Linux:** `sdk.dir=/home/<you>/Android/sdk`
 
-### 3. Configure Firebase (Optional)
+Optionally, set `GH_CLIENT_ID` / `GH_CLIENT_SECRET` in `local.properties` (or as environment variables) if testing GitHub OAuth features.
 
-Firebase is used for analytics and crash reporting. If you want to use these features:
+---
 
-1. Create a Firebase project at [Firebase Console](https://console.firebase.google.com/)
-2. Add an Android app to your Firebase project
-3. Download the `google-services.json` file
-4. Place it in the `app/` directory
+## 3. Configure Firebase (Optional, `gms` Flavor Only)
 
-**Note:** If you skip Firebase setup, the app will still build and run, but analytics and crash reporting will be disabled.
+The default **`foss`** flavor builds without Firebase. If you want Firebase Analytics, Crashlytics, Auth, and Realtime Database in the **`gms`** flavor:
 
-### 4. Configure Release Signing (Optional)
+1. Create a Firebase project in the [Firebase Console](https://console.firebase.google.com/).
+2. Register Android package **`com.parvv.thursdaymusic`** (and **`com.parvv.thursdaymusic.debug`** for debug builds).
+3. Download `google-services.json` and place it at `app/google-services.json` (this path is gitignored).
 
-For release builds, you need to configure signing credentials. Set these as environment variables or in `gradle.properties`:
+If `app/google-services.json` is absent, `app/build.gradle.kts` automatically skips the Google Services and Crashlytics plugins.
+
+---
+
+## 4. Configure Release Signing (Optional)
+
+`app/build.gradle.kts` reads release signing credentials from **environment variables** (not from `gradle.properties`):
 
 ```bash
-# Environment variables
-export KEYSTORE_PATH=/path/to/your/keystore.jks
 export STORE_PASSWORD=your_store_password
 export KEY_ALIAS=your_key_alias
 export KEY_PASSWORD=your_key_password
 ```
 
-Or add to `gradle.properties` (never commit this file):
+Place your release keystore at `keystore.jks` in the project root (gitignored) or `app/keystore/release.keystore`.
 
-```properties
-KEYSTORE_PATH=/path/to/your/keystore.jks
-STORE_PASSWORD=your_store_password
-KEY_ALIAS=your_key_alias
-KEY_PASSWORD=your_key_password
-```
+> **Note:** On PowerShell, set environment variables with `$env:STORE_PASSWORD = "..."`. Never commit `keystore.jks` or any passwords.
 
-### 5. Build the Project
+---
 
-Open the project in Android Studio or build from the command line.
-
-Echo Music builds as a **GMS** variant with Cast and Firebase support.
+## 5. Build the Project
 
 ```bash
-# Debug build
+# Default FOSS debug build (no Firebase or signing required)
+./gradlew assembleUniversalFossDebug
+
+# GMS debug build
 ./gradlew assembleUniversalGmsDebug
 
-# Release build (requires signing configuration)
+# Signed GMS release build (requires keystore + env vars above)
 ./gradlew assembleUniversalGmsRelease
 ```
 
-*(On Windows, use `.\gradlew.bat` instead of `./gradlew`)*
+On Windows PowerShell, use `.\gradlew.bat` instead of `./gradlew`.
 
-### 6. Configure AI Translation (Optional)
+---
 
-Echo Music supports AI-powered lyrics translation. You can configure this in **Settings -> AI Settings**.
+## 6. Configure AI Translation (Optional)
 
-#### Option A: Using OpenRouter (Default)
+AI-powered lyrics translation and playlist features can be configured inside the app under **Settings → AI Settings** using OpenRouter or another supported provider with your own API key.
 
-This is the recommended setup for most users.
-
-1. Get an API Key from [OpenRouter](https://openrouter.ai/).
-2. In the app, go to **Settings -> AI Settings**.
-3. Ensure **Provider** is set to **OpenRouter**.
-4. Enter your **API Key**.
-
-#### Option B: Using Custom Provider
-
-Use this for other services like OpenAI, Anthropic, or local LLMs.
-
-1. In the app, go to **Settings -> AI Settings**.
-2. Select your **Provider** (e.g., ChatGPT, Gemini, or Custom).
-3. If using **Custom**, enter your provider's **Base URL**.
-4. Enter your **API Key**.
+---
 
 ## Important Files
 
-### Confidential Files (Never commit these)
+### Never Commit (Confidential / Local)
 
-- `local.properties` - Contains your local SDK path
-- `app/google-services.json` - Contains Firebase credentials
-- `*.keystore` - Contains signing keys for release builds
-- `gradle.properties` - May contain signing credentials
+- `local.properties` — local SDK path and optional keys
+- `app/google-services.json` — Firebase configuration
+- `*.jks` / `*.keystore` / `*.p12` / `*.key` / `*.pem` — signing keys and certificates
+- `secrets.properties` — local secret overrides
+- Personal API keys in `gradle.properties` (prefer `~/.gradle/gradle.properties` for personal properties)
 
-These files are already listed in `.gitignore` and should never be committed to version control.
+### Safe Template Files (Committed)
 
-### Template Files (Safe to commit)
+- `local.properties.template` — template for `local.properties`
+- `gradle.properties.template` — reference Gradle settings template
 
-- `local.properties.template` - Template for local properties
-- `app/google-services.json` - Optional Firebase configuration
-
-## Troubleshooting
-
-### Build Fails with "SDK location not found"
-
-Make sure you've created `local.properties` with the correct SDK path.
-
-### Firebase-related Build Errors
-
-If you're not using Firebase, you can still build the standard debug variant without `app/google-services.json` — Firebase features will simply be disabled:
-
-```bash
-./gradlew assembleUniversalGmsDebug
-```
-
-### Gradle Sync Issues
-
-Try cleaning and rebuilding:
-
-```bash
-./gradlew clean
-./gradlew build
-```
-
-## Contributing
-
-Please read [CONTRIBUTING.md](CONTRIBUTING.md) for details on our code of conduct and the process for submitting pull requests.
+---
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
+Thursday Music is licensed under the [GNU General Public License v3.0](LICENSE).

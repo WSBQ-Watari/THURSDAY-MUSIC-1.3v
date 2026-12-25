@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/WSBQ-Watari/THURSDAY-MUSIC-1.3v/blob/main/SECURITY.md
+    about: Do not open public issues for security vulnerabilities.
+  - name: Documentation & FAQ
+    url: https://github.com/WSBQ-Watari/THURSDAY-MUSIC-1.3v/blob/main/docs/README.md
+    about: Check setup, troubleshooting, and frequently asked questions first.
+  - name: Thursday Music Website
+    url: https://thursdaymusic.vercel.app
+    about: Official product page and companion desktop links.

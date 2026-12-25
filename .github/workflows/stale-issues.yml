@@ -3,7 +3,6 @@ name: Stale Issues
 on:
   schedule:
     - cron: "30 1 * * *"
-
   workflow_dispatch:
 
 jobs:
@@ -12,35 +11,21 @@ jobs:
 
     permissions:
       issues: write
-      pull-requests: write
 
     steps:
       - name: Mark and close stale issues
         uses: actions/stale@v11
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-          operations-per-run: 100
-
-          days-before-issue-stale: 10
-
-          days-before-issue-close: 10
-
+          operations-per-run: 50
+          days-before-issue-stale: 60
+          days-before-issue-close: 14
           days-before-pr-stale: -1
           days-before-pr-close: -1
-
           stale-issue-label: "stale"
-
           stale-issue-message: >
-            This issue has been automatically marked as stale because
-            there has been no activity for 10 days.
-
-            If this issue is still relevant, please leave a comment
-            with any additional information or updates.
-
+            This issue has been marked as stale because there has been no activity
+            for 60 days. Comment if this is still relevant to keep it open.
           close-issue-message: >
-            This issue has been automatically closed because there
-            has been no activity since it was marked as stale.
-
-            If the issue is still relevant, you may reopen it or
-            create a new issue with additional information.
+            This issue was automatically closed after 14 days of inactivity following
+            the stale notice. Feel free to reopen it or open a new issue with updates.
