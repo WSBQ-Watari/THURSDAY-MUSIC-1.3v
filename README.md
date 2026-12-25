@@ -47,7 +47,7 @@ This repository focuses on a cohesive, minimal listening experience under the Th
 | :---: | :---: | :---: |
 | <img src="Screenshots/Apple%20inspired%20music%20page.png" alt="Apple-inspired player" width="240" /> | <img src="Screenshots/Material%20you%20music%20page.png" alt="Material You player" width="240" /> | <img src="Screenshots/lyrics.png" alt="Synced lyrics screen" width="240" /> |
 
-<sub><em>Note:</em> These screenshots are inherited from the current UI asset set (`Screenshots/Home.png` still shows the upstream "Echo Music" header). Recapturing updated Thursday Music screenshots is tracked on the <a href="ROADMAP.md">roadmap</a>.</sub>
+<sub><em>Note:</em> Screenshots reflect the current Android UI asset set (<code>Screenshots/Home.png</code> header updated to Thursday Music branding).</sub>
 
 ---
 

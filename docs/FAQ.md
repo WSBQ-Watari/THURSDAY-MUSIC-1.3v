@@ -12,8 +12,8 @@ This repository contains only the **Android** application and its Android-target
 ### How is Thursday Music related to Echo Music?
 Thursday Music is built on the GPL-3.0 open-source lineage of **Echo Music** (`EchoMusicApp/Echo-Music`), along with modules and inspiration from Vivi Music, Metrolist, ArchiveTune, Kyant0/backdrop, and others. All upstream copyright notices and attribution are preserved in [AUTHORS.md](../AUTHORS.md) and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
-### Why do some internal files, packages, and screenshots still say "Echo Music"?
-Legacy namespaces (`echo.music.iad1tya`, `com.music.echo`), Gradle project name (`echomusic`), Room schema paths, and `Screenshots/Home.png` remain from the upstream import. They are intentionally being unified incrementally without breaking Room migrations or git history (tracked in [ROADMAP.md](../ROADMAP.md)).
+### Why do some internal files and packages still say "Echo Music"?
+Legacy namespaces (`echo.music.iad1tya`, `com.music.echo`), Gradle project name (`echomusic`), and Room schema paths remain from the upstream import. They are intentionally being unified incrementally without breaking Room migrations or git history (tracked in [ROADMAP.md](../ROADMAP.md)).
 
 ### Is this project official or affiliated with YouTube Music, Spotify, Discord, or Shazam?
 No. Thursday Music is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Google/YouTube, Spotify, Discord, Apple, Tidal, JioSaavn, or Shazam. Review [docs/SECURITY_AND_COMPLIANCE.md](SECURITY_AND_COMPLIANCE.md) for Terms of Service considerations.

@@ -44,7 +44,7 @@ This roadmap tracks verified priorities derived from the current **Thursday Musi
 
 ## Medium-Term (Brand, UX & Testing)
 
-- [ ] **Recapture Thursday Music branded screenshots** (`Screenshots/Home.png` currently shows upstream "Echo Music" header).
+- [ ] **Recapture fresh on-device screenshots** across all screens (`Screenshots/Home.png` header has been updated to Thursday Music branding as an interim fix).
 - [ ] **Unify remaining internal Echo Music naming** carefully (`settings.gradle.kts`, Fastlane, prefs keys with migration, string resource IDs) while preserving upstream attribution.
 - [ ] **Resolve incomplete / stubbed modules:** decide whether to finish or remove Thursday Brain (`R.string.echo_brain_*`), Flow Neuroengine build config fields, Puter AI stub, `:echomusiccanvas`, `StandbyCrossfadeScheduler`, `ChunkingDataSource`, QuickJS Spine modules, and `smart/` analysis modules (`NativeAnalysisLibrary`).
 - [ ] **Expand unit test coverage** to remaining untested modules (`:applecanvas`, `:artistvideo`, `:betterlyrics`, `:echomusiccanvas`, `:kugou`, `:paxsenixlyrics`, `:shazamkit`, `:simpmusic`, `:youlyplus`) and add Compose UI / instrumentation tests.
