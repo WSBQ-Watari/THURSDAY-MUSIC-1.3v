@@ -41,8 +41,16 @@ import java.io.InterruptedIOException
 @UnstableApi
 class ChunkedDataSource(
   private val upstream: DataSource,
-  private val chunkBytes: Long,
+  private val chunkBytes: Long = DEFAULT_CHUNK_SIZE,
+  private val refresher: StreamRefresher? = null,
 ) : DataSource {
+
+  /** Supplies a fresh URL/headers for the same track when googlevideo answers 403/410 mid-song. */
+  fun interface StreamRefresher {
+    fun refresh(failedUri: Uri): Replacement?
+  }
+
+  data class Replacement(val uri: Uri, val headers: Map<String, String> = emptyMap())
 
   private var baseSpec: DataSpec? = null
   private var position = 0L
@@ -50,6 +58,7 @@ class ChunkedDataSource(
   private var chunkRemaining = 0L
   private var chunkOpen = false
   private var rangeBytes = chunkBytes
+  private var refreshesThisOpen = 0
 
   /** Set when the request can't be improved on, and is simply forwarded. */
   private var passthrough = false
@@ -66,24 +75,16 @@ class ChunkedDataSource(
   override fun open(dataSpec: DataSpec): Long {
     baseSpec = dataSpec
     position = dataSpec.position
+    refreshesThisOpen = 0
 
     val total = dataSpec.uri.getQueryParameter("clen")?.toLongOrNull()
     if (total == null) {
       passthrough = true
       chunkOpen = true
-      // Reported, not just thrown. Nothing but googlevideo carries `clen`,
-      // so every module stream comes through this branch — and this was
-      // the one open in the app whose refusal was neither logged nor
-      // handed anywhere. A dead Tidal URL surfaced as a bare
-      // ExoPlaybackException with not one line naming the server that
-      // produced it or the status it produced.
       try {
         return upstream.open(dataSpec)
       } catch (e: Exception) {
         if (e !is InterruptedIOException) {
-          // `host` is null exactly when the URL was too broken to
-          // parse, which is the case most in need of naming — so fall
-          // back to the string itself rather than logging "null".
           val who = dataSpec.uri.host ?: dataSpec.uri.toString().take(120)
           timber.log.Timber.w(TAG, "$who refused the stream: ${e.message}")
           report(dataSpec, e)
@@ -100,36 +101,58 @@ class ChunkedDataSource(
         minOf(total, position + dataSpec.length)
       }
     bytesRemaining = (end - position).coerceAtLeast(0L)
-    rangeBytes = minOf(chunkBytes, PlayerClient.rangeBytesFor(dataSpec.uri.toString()))
+    // Cap at 512 KB for googlevideo (matches InnerTubeX's ANDROID_VR/TVHTML5 limit).
+    rangeBytes = minOf(chunkBytes, PlayerClient.rangeBytesFor(dataSpec.uri.toString()), DEFAULT_CHUNK_SIZE)
     if (bytesRemaining > 0) openChunk()
     return bytesRemaining
   }
 
   private fun openChunk() {
     val length = minOf(rangeBytes, bytesRemaining)
-    val spec = requireNotNull(baseSpec).buildUpon().setPosition(position).setLength(length).build()
-    try {
-      upstream.open(spec)
-    } catch (e: Exception) {
-      // Which client minted the URL is the first thing worth knowing when
-      // a range is refused, and it isn't recoverable from anywhere else by
-      // the time this surfaces as a playback error. A cancelled read-ahead
-      // arrives here too and means nothing — see [AudioCache.prefetchQueue].
-      if (e !is InterruptedIOException) {
+    var spec = requireNotNull(baseSpec).buildUpon().setPosition(position).setLength(length).build()
+    var transientRetries = 0
+    while (true) {
+      try {
+        upstream.open(spec)
+        chunkRemaining = length
+        chunkOpen = true
+        return
+      } catch (e: Exception) {
+        if (e is InterruptedIOException) throw e
+        val activeRefresher = refresher
+        if (e is HttpDataSource.InvalidResponseCodeException &&
+          (e.responseCode == 403 || e.responseCode == 410) &&
+          activeRefresher != null &&
+          refreshesThisOpen < MAX_REFRESHES_PER_OPEN
+        ) {
+          refreshesThisOpen++
+          report(spec, e)
+          val replacement = runCatching { activeRefresher.refresh(spec.uri) }.getOrNull()
+          if (replacement != null) {
+            val mergedHeaders = spec.httpRequestHeaders + replacement.headers
+            spec =
+              spec.buildUpon().setUri(replacement.uri).setHttpRequestHeaders(mergedHeaders).build()
+            baseSpec =
+              baseSpec?.buildUpon()?.setUri(replacement.uri)?.setHttpRequestHeaders(mergedHeaders)?.build()
+            timber.log.Timber.tag(TAG).i(
+              "Refreshed expired stream mid-song at byte $position (attempt $refreshesThisOpen)",
+            )
+            continue
+          }
+        }
+        if (e !is HttpDataSource.InvalidResponseCodeException && position > 0L && transientRetries < 1) {
+          transientRetries++
+          continue
+        }
         timber.log.Timber.w(
           TAG,
           "range $position-${position + length - 1} refused for " +
             "${spec.uri.getQueryParameter("c")}: ${e.message}",
         )
-        // This is the only place a refusal of the *real* fetch is seen.
-        // Left here it is just a failed track; handed back, it is the
-        // one piece of evidence that retiring the client rests on.
         report(spec, e)
+        throw e
       }
-      throw e
     }
-    chunkRemaining = length
-    chunkOpen = true
   }
 
   /**
@@ -201,6 +224,8 @@ class ChunkedDataSource(
 
   private companion object {
     const val TAG = "EchoMusic"
+    const val DEFAULT_CHUNK_SIZE = 512 * 1024L
+    const val MAX_REFRESHES_PER_OPEN = 2
 
     /** Enough to ride out a truncated range, not enough to hang on a dead one. */
     const val MAX_EMPTY_RANGES = 3
@@ -209,9 +234,10 @@ class ChunkedDataSource(
   /** Wraps [upstream]'s sources so everything opened through it is ranged. */
   class Factory(
     private val upstream: DataSource.Factory,
-    private val chunkBytes: Long,
+    private val chunkBytes: Long = DEFAULT_CHUNK_SIZE,
+    private val refresher: StreamRefresher? = null,
   ) : DataSource.Factory {
     override fun createDataSource(): DataSource =
-      ChunkedDataSource(upstream.createDataSource(), chunkBytes)
+      ChunkedDataSource(upstream.createDataSource(), chunkBytes, refresher)
   }
 }

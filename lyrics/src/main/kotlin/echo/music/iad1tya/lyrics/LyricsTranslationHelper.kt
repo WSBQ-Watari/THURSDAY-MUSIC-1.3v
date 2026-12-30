@@ -253,13 +253,7 @@ object LyricsTranslationHelper {
         try {
 
           val effectiveApiKey = if (provider == "DeepL") deeplApiKey else apiKey
-          if (effectiveApiKey.isBlank()) {
-            setErrorStatus(
-              scope,
-              context.getString(com.music.echo.lyrics.R.string.ai_error_api_key_required),
-            )
-            return@launch
-          }
+          val useFreeFallback = effectiveApiKey.isBlank()
 
           if (lyrics.isEmpty()) {
             setErrorStatus(
@@ -344,7 +338,10 @@ object LyricsTranslationHelper {
 
           val result =
             withTimeoutOrNull(45_000L) {
-              if (provider == "DeepL") {
+              if (useFreeFallback) {
+                Timber.d("No AI API key configured; using free Google Translate fallback")
+                translateWithGoogleFree(fullText, targetLanguage)
+              } else if (provider == "DeepL") {
                 Timber.d("Using DeepL for translation")
                 DeepLService.translate(
                   text = fullText,
@@ -534,6 +531,59 @@ object LyricsTranslationHelper {
           }
         }
       }
+  }
+
+  private fun translateWithGoogleFree(
+    fullText: String,
+    targetLanguage: String,
+  ): Result<List<String>> = runCatching {
+    val lines = fullText.split("\n")
+    val out = ArrayList<String>(lines.size)
+    // Batch up to ~1800 chars per request so line alignment stays exact without URL overflow.
+    val chunk = mutableListOf<String>()
+    var chunkLen = 0
+    fun flushChunk() {
+      if (chunk.isEmpty()) return
+      val joined = chunk.joinToString("\n")
+      val encoded = java.net.URLEncoder.encode(joined, "UTF-8")
+      val url =
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" +
+          java.net.URLEncoder.encode(targetLanguage, "UTF-8") +
+          "&dt=t&q=$encoded"
+      val conn =
+        (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+          connectTimeout = 10_000
+          readTimeout = 12_000
+          setRequestProperty("User-Agent", "Mozilla/5.0")
+        }
+      try {
+        val code = conn.responseCode
+        if (code !in 200..299) throw IllegalStateException("Translate HTTP $code")
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val root = org.json.JSONArray(body)
+        val segments = root.getJSONArray(0)
+        val sb = StringBuilder()
+        for (i in 0 until segments.length()) {
+          val seg = segments.optJSONArray(i) ?: continue
+          if (!seg.isNull(0)) sb.append(seg.optString(0, ""))
+        }
+        val translated = sb.toString().split("\n")
+        for (i in chunk.indices) {
+          out.add(translated.getOrNull(i)?.trim().orEmpty().ifBlank { chunk[i] })
+        }
+      } finally {
+        conn.disconnect()
+      }
+      chunk.clear()
+      chunkLen = 0
+    }
+    for (line in lines) {
+      if (chunkLen + line.length + 1 > 1600 && chunk.isNotEmpty()) flushChunk()
+      chunk.add(line)
+      chunkLen += line.length + 1
+    }
+    flushChunk()
+    out
   }
 
   sealed class TranslationStatus {

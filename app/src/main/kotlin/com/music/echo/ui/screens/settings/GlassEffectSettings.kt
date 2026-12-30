@@ -1,15 +1,24 @@
 package echo.music.iad1tya.ui.screens.settings
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -22,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,35 +40,30 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import echo.music.iad1tya.LocalPlayerAwareWindowInsets
 import echo.music.iad1tya.R
 import echo.music.iad1tya.constants.*
-import echo.music.iad1tya.constants.LiquidGlassBlurRadiusKey
-import echo.music.iad1tya.constants.LiquidGlassChromaticAberrationKey
-import echo.music.iad1tya.constants.LiquidGlassDepthEffectKey
-import echo.music.iad1tya.constants.LiquidGlassGlobalEnabledKey
-import echo.music.iad1tya.constants.LiquidGlassLensAmountKey
-import echo.music.iad1tya.constants.LiquidGlassLensHeightKey
-import echo.music.iad1tya.constants.LiquidGlassMiniPlayerEnabledKey
-import echo.music.iad1tya.constants.LiquidGlassNavBarEnabledKey
-import echo.music.iad1tya.constants.LiquidGlassPlayerEnabledKey
-import echo.music.iad1tya.constants.LiquidGlassSurfaceOpacityKey
-import echo.music.iad1tya.constants.LiquidGlassSurfaceTintColorKey
-import echo.music.iad1tya.constants.LiquidGlassTextColorKey
-import echo.music.iad1tya.constants.LiquidGlassVibrancyKey
-import echo.music.iad1tya.constants.UseFloatingNavBarKey
 import echo.music.iad1tya.ui.component.ColorPickerDialog
 import echo.music.iad1tya.ui.component.DefaultDialog
+import echo.music.iad1tya.ui.component.GlassEffectConfig
 import echo.music.iad1tya.ui.component.IconButton as AppIconButton
+import echo.music.iad1tya.ui.component.LocalAppBackdrop
 import echo.music.iad1tya.ui.component.Material3SettingsGroup
 import echo.music.iad1tya.ui.component.Material3SettingsItem
+import echo.music.iad1tya.ui.component.backdrop.backdrops.layerBackdrop
+import echo.music.iad1tya.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import echo.music.iad1tya.ui.component.isGlassSupported
+import echo.music.iad1tya.ui.component.liquidGlass
 import echo.music.iad1tya.ui.utils.backToMain
 import echo.music.iad1tya.utils.rememberPreference
 
@@ -69,14 +74,14 @@ fun GlassEffectSettings(
   scrollBehavior: TopAppBarScrollBehavior,
 ) {
   val (globalEnabled, onGlobalEnabledChange) =
-    rememberPreference(LiquidGlassGlobalEnabledKey, defaultValue = false)
-  val (vibrancy, onVibrancyChange) = rememberPreference(LiquidGlassVibrancyKey, defaultValue = 1f)
+    rememberPreference(LiquidGlassGlobalEnabledKey, defaultValue = true)
+  val (vibrancy, onVibrancyChange) = rememberPreference(LiquidGlassVibrancyKey, defaultValue = 1.35f)
   val (blurRadius, onBlurRadiusChange) =
-    rememberPreference(LiquidGlassBlurRadiusKey, defaultValue = 8f)
+    rememberPreference(LiquidGlassBlurRadiusKey, defaultValue = 20f)
   val (lensHeight, onLensHeightChange) =
-    rememberPreference(LiquidGlassLensHeightKey, defaultValue = 0.5f)
+    rememberPreference(LiquidGlassLensHeightKey, defaultValue = 0.55f)
   val (lensAmount, onLensAmountChange) =
-    rememberPreference(LiquidGlassLensAmountKey, defaultValue = 0.5f)
+    rememberPreference(LiquidGlassLensAmountKey, defaultValue = 0.50f)
   val (chromaticAberration, onChromaticAberrationChange) =
     rememberPreference(LiquidGlassChromaticAberrationKey, defaultValue = true)
   val (depthEffect, onDepthEffectChange) =
@@ -98,7 +103,7 @@ fun GlassEffectSettings(
       Color(surfaceTintColorInt)
     }
   val (surfaceOpacity, onSurfaceOpacityChange) =
-    rememberPreference(LiquidGlassSurfaceOpacityKey, defaultValue = 0.4f)
+    rememberPreference(LiquidGlassSurfaceOpacityKey, defaultValue = 0.28f)
   val (textColorInt, onTextColorChange) =
     rememberPreference(LiquidGlassTextColorKey, defaultValue = 0)
   val adaptiveTextColor =
@@ -115,7 +120,7 @@ fun GlassEffectSettings(
   val (navBarEnabled, onNavBarEnabledChange) =
     rememberPreference(LiquidGlassNavBarEnabledKey, defaultValue = true)
   val (useFloatingNavBar, onUseFloatingNavBarChange) =
-    rememberPreference(UseFloatingNavBarKey, defaultValue = false)
+    rememberPreference(UseFloatingNavBarKey, defaultValue = true)
   val (collapseNavBarOnScroll, onCollapseNavBarOnScrollChange) =
     rememberPreference(CollapseNavBarOnScrollKey, defaultValue = true)
 
@@ -126,6 +131,23 @@ fun GlassEffectSettings(
   var showSurfaceOpacityDialog by rememberSaveable { mutableStateOf(false) }
   var showSurfaceTintDialog by rememberSaveable { mutableStateOf(false) }
   var showTextColorDialog by rememberSaveable { mutableStateOf(false) }
+
+  val basePreviewConfig =
+    GlassEffectConfig(
+      globalEnabled = true,
+      vibrancy = vibrancy,
+      blurRadius = blurRadius,
+      lensHeight = lensHeight,
+      lensAmount = lensAmount,
+      chromaticAberration = chromaticAberration,
+      depthEffect = depthEffect,
+      surfaceTintColor = if (surfaceTintColorInt == 0) Color.Unspecified else Color(surfaceTintColorInt),
+      surfaceOpacity = surfaceOpacity,
+      textColor = if (textColorInt == 0) Color.Unspecified else Color(textColorInt),
+      playerEnabled = playerEnabled,
+      miniPlayerEnabled = miniPlayerEnabled,
+      navBarEnabled = navBarEnabled,
+    )
 
   Column(
     Modifier.windowInsetsPadding(
@@ -138,6 +160,15 @@ fun GlassEffectSettings(
       Modifier.windowInsetsPadding(
         LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Top),
       ),
+    )
+
+    Spacer(modifier = Modifier.height(16.dp))
+
+    LiquidGlassPreviewCard(
+      config = basePreviewConfig,
+      fallbackTint = surfaceTintColor,
+      fallbackText = textColor,
+      modifier = Modifier.fillMaxWidth(),
     )
 
     Spacer(modifier = Modifier.height(16.dp))
@@ -449,12 +480,19 @@ fun GlassEffectSettings(
         Text(
           text = stringResource(R.string.liquid_glass_vibrancy),
           style = MaterialTheme.typography.headlineSmall,
-          modifier = Modifier.padding(bottom = 16.dp),
+          modifier = Modifier.padding(bottom = 12.dp),
+        )
+        LiquidGlassPreviewCard(
+          config = basePreviewConfig.copy(vibrancy = tempValue),
+          fallbackTint = surfaceTintColor,
+          fallbackText = textColor,
+          compact = true,
+          modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         )
         Text(
           text = "%.2f".format(tempValue),
           style = MaterialTheme.typography.bodyLarge,
-          modifier = Modifier.padding(bottom = 16.dp),
+          modifier = Modifier.padding(bottom = 12.dp),
         )
         Slider(
           value = tempValue,
@@ -501,12 +539,19 @@ fun GlassEffectSettings(
         Text(
           text = stringResource(R.string.liquid_glass_blur_radius),
           style = MaterialTheme.typography.headlineSmall,
-          modifier = Modifier.padding(bottom = 16.dp),
+          modifier = Modifier.padding(bottom = 12.dp),
+        )
+        LiquidGlassPreviewCard(
+          config = basePreviewConfig.copy(blurRadius = tempValue),
+          fallbackTint = surfaceTintColor,
+          fallbackText = textColor,
+          compact = true,
+          modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         )
         Text(
           text = "%.0f".format(tempValue),
           style = MaterialTheme.typography.bodyLarge,
-          modifier = Modifier.padding(bottom = 16.dp),
+          modifier = Modifier.padding(bottom = 12.dp),
         )
         Slider(
           value = tempValue,
@@ -553,12 +598,19 @@ fun GlassEffectSettings(
         Text(
           text = stringResource(R.string.liquid_glass_lens_height),
           style = MaterialTheme.typography.headlineSmall,
-          modifier = Modifier.padding(bottom = 16.dp),
+          modifier = Modifier.padding(bottom = 12.dp),
+        )
+        LiquidGlassPreviewCard(
+          config = basePreviewConfig.copy(lensHeight = tempValue),
+          fallbackTint = surfaceTintColor,
+          fallbackText = textColor,
+          compact = true,
+          modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         )
         Text(
           text = "%.2f".format(tempValue),
           style = MaterialTheme.typography.bodyLarge,
-          modifier = Modifier.padding(bottom = 16.dp),
+          modifier = Modifier.padding(bottom = 12.dp),
         )
         Slider(
           value = tempValue,
@@ -605,12 +657,19 @@ fun GlassEffectSettings(
         Text(
           text = stringResource(R.string.liquid_glass_lens_amount),
           style = MaterialTheme.typography.headlineSmall,
-          modifier = Modifier.padding(bottom = 16.dp),
+          modifier = Modifier.padding(bottom = 12.dp),
+        )
+        LiquidGlassPreviewCard(
+          config = basePreviewConfig.copy(lensAmount = tempValue),
+          fallbackTint = surfaceTintColor,
+          fallbackText = textColor,
+          compact = true,
+          modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         )
         Text(
           text = "%.2f".format(tempValue),
           style = MaterialTheme.typography.bodyLarge,
-          modifier = Modifier.padding(bottom = 16.dp),
+          modifier = Modifier.padding(bottom = 12.dp),
         )
         Slider(
           value = tempValue,
@@ -657,12 +716,19 @@ fun GlassEffectSettings(
         Text(
           text = stringResource(R.string.liquid_glass_surface_opacity),
           style = MaterialTheme.typography.headlineSmall,
-          modifier = Modifier.padding(bottom = 16.dp),
+          modifier = Modifier.padding(bottom = 12.dp),
+        )
+        LiquidGlassPreviewCard(
+          config = basePreviewConfig.copy(surfaceOpacity = tempValue),
+          fallbackTint = surfaceTintColor,
+          fallbackText = textColor,
+          compact = true,
+          modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         )
         Text(
           text = "%.2f".format(tempValue),
           style = MaterialTheme.typography.bodyLarge,
-          modifier = Modifier.padding(bottom = 16.dp),
+          modifier = Modifier.padding(bottom = 12.dp),
         )
         Slider(
           value = tempValue,
@@ -721,4 +787,137 @@ fun GlassEffectSettings(
       }
     },
   )
+}
+
+@Composable
+private fun LiquidGlassPreviewCard(
+  config: GlassEffectConfig,
+  fallbackTint: Color,
+  fallbackText: Color,
+  compact: Boolean = false,
+  modifier: Modifier = Modifier,
+) {
+  val cardHeight = if (compact) 118.dp else 164.dp
+  val pillShape = RoundedCornerShape(28.dp)
+  val cardShape = RoundedCornerShape(24.dp)
+  val previewBackdrop = rememberLayerBackdrop()
+  val glassSupported = isGlassSupported()
+
+  Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Box(
+      modifier = Modifier.fillMaxWidth().height(cardHeight).clip(cardShape),
+      contentAlignment = Alignment.Center,
+    ) {
+      // Colorful backdrop layer sampled directly by the Liquid Glass pill.
+      Box(
+        modifier =
+          Modifier.fillMaxSize()
+            .layerBackdrop(previewBackdrop)
+            .background(
+              Brush.linearGradient(
+                colors =
+                  listOf(
+                    Color(0xFFFF5F6D),
+                    Color(0xFF845EC2),
+                    Color(0xFF00C9A7),
+                    Color(0xFFFFC75F),
+                  ),
+              ),
+            ),
+      ) {
+        Box(
+          modifier =
+            Modifier.size(if (compact) 84.dp else 120.dp)
+              .align(Alignment.TopStart)
+              .offset(x = (-18).dp, y = (-18).dp)
+              .clip(CircleShape)
+              .background(Color(0xFFFFE66D).copy(alpha = 0.85f)),
+        )
+        Box(
+          modifier =
+            Modifier.size(if (compact) 76.dp else 110.dp)
+              .align(Alignment.BottomEnd)
+              .offset(x = 16.dp, y = 20.dp)
+              .clip(CircleShape)
+              .background(Color(0xFF4ECDC4).copy(alpha = 0.9f)),
+        )
+        Text(
+          text = "THURSDAY  •  MUSIC",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.ExtraBold,
+          color = Color.White.copy(alpha = 0.65f),
+          modifier = Modifier.align(Alignment.TopCenter).padding(top = if (compact) 8.dp else 14.dp),
+        )
+      }
+
+      CompositionLocalProvider(LocalAppBackdrop provides previewBackdrop) {
+        val glassModifier =
+          if (glassSupported) {
+            Modifier.liquidGlass(
+              config = config,
+              shape = pillShape,
+              applyEdgeEffects = true,
+            )
+          } else {
+            Modifier.clip(pillShape).background(fallbackTint.copy(alpha = config.surfaceOpacity))
+          }
+
+        Row(
+          modifier =
+            Modifier.padding(horizontal = 18.dp)
+              .fillMaxWidth()
+              .then(glassModifier)
+              .padding(horizontal = 14.dp, vertical = if (compact) 10.dp else 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier =
+              Modifier.size(if (compact) 34.dp else 42.dp)
+                .clip(CircleShape)
+                .background(fallbackText.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              painter = painterResource(R.drawable.music_note),
+              contentDescription = null,
+              tint = fallbackText,
+              modifier = Modifier.size(if (compact) 18.dp else 22.dp),
+            )
+          }
+          Spacer(modifier = Modifier.width(12.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Live Glass Preview",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              color = fallbackText,
+              maxLines = 1,
+            )
+            Text(
+              text =
+                "Vib ${"%.1f".format(config.vibrancy)} · Blur ${"%.0f".format(config.blurRadius)} · Op ${"%.2f".format(config.surfaceOpacity)}",
+              style = MaterialTheme.typography.bodySmall,
+              color = fallbackText.copy(alpha = 0.8f),
+              maxLines = 1,
+            )
+          }
+          Icon(
+            painter = painterResource(R.drawable.play),
+            contentDescription = null,
+            tint = fallbackText,
+            modifier = Modifier.size(22.dp),
+          )
+        }
+      }
+    }
+
+    if (!compact && !glassSupported) {
+      Text(
+        text = "Blur & lens refraction require Android 12+ (API 31); showing tint/opacity preview.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 4.dp),
+      )
+    }
+  }
 }

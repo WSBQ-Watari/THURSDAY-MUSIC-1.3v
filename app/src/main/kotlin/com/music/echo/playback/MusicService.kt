@@ -456,7 +456,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     val cellularQuality =
       dataStore
         .get(echo.music.iad1tya.constants.AudioQualityCellularKey)
-        .toEnum(echo.music.iad1tya.constants.AudioQuality.MEDIUM)
+        .toEnum(echo.music.iad1tya.constants.AudioQuality.LOSSLESS)
 
     return if (isMetered) cellularQuality else wifiQuality
   }
@@ -572,6 +572,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   private val playerDuckProcessors = HashMap<Player, AutomixDuckAudioProcessor>()
   private val playerStereoWideners = HashMap<Player, StereoWidenerAudioProcessor>()
   private val playerEqProcessors = HashMap<Player, CustomEqualizerAudioProcessor>()
+  private val playerHapticsProcessors = HashMap<Player, MusicHapticsAudioProcessor>()
   private val cutoffGuard = PlaybackCutoffGuard()
 
   private val instantSilenceSkipEnabled = MutableStateFlow(false)
@@ -1383,7 +1384,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
               it[AudioNormalizationKey]
             } catch (e: Exception) {
               null
-            }) ?: true
+            }) ?: false
           }
           .distinctUntilChanged(),
         dataStore.data
@@ -1399,6 +1400,26 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         Triple(format, normalizeAudio, loudnessPreset)
       }
       .collectLatest(scope) { setupLoudnessEnhancer() }
+
+    combine(
+        dataStore.data.map {
+          runCatching { it[echo.music.iad1tya.constants.EnableHapticsKey] }.getOrNull() ?: true
+        }.distinctUntilChanged(),
+        dataStore.data.map {
+          runCatching { it[echo.music.iad1tya.constants.EnableMusicHapticsKey] }.getOrNull() ?: true
+        }.distinctUntilChanged(),
+        dataStore.data.map {
+          runCatching { it[echo.music.iad1tya.constants.HapticIntensityKey] }.getOrNull()
+        }.distinctUntilChanged(),
+      ) { master, music, intensityName ->
+        Triple(master && music, echo.music.iad1tya.constants.HapticIntensity.fromName(intensityName), Unit)
+      }
+      .collect(scope) { (active, intensity, _) ->
+        playerHapticsProcessors.values.forEach { proc ->
+          proc.enabled = active
+          proc.intensity = intensity
+        }
+      }
 
     combine(
         dataStore.data.map {
@@ -1990,12 +2011,23 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
     val stereoWidener = StereoWidenerAudioProcessor()
     val spatialReverb = SpatialReverbAudioProcessor()
+    val hapticsProcessor = MusicHapticsAudioProcessor(this)
 
     runBlocking {
       val skipSilence = dataStore.get(SkipSilenceKey, false)
       val instantSkip = dataStore.get(SkipSilenceInstantKey, false)
       silenceProcessor.instantModeEnabled = skipSilence && instantSkip
-      stereoWidener.width = if (dataStore.get(SpatialAudioKey, false)) SPATIAL_AUDIO_WIDTH else 1f
+      stereoWidener.width = if (dataStore.get(SpatialAudioKey, true)) SPATIAL_AUDIO_WIDTH else 1f
+      hapticsProcessor.enabled =
+        dataStore.get(echo.music.iad1tya.constants.EnableHapticsKey, true) &&
+          dataStore.get(echo.music.iad1tya.constants.EnableMusicHapticsKey, true)
+      hapticsProcessor.intensity =
+        echo.music.iad1tya.constants.HapticIntensity.fromName(
+          dataStore.get(
+            echo.music.iad1tya.constants.HapticIntensityKey,
+            echo.music.iad1tya.constants.HapticIntensity.PRONOUNCED.name,
+          ),
+        )
       val preset =
         runCatching { ReverbPreset.valueOf(dataStore.get(DspReverbPresetKey, ReverbPreset.OFF.name)) }
           .getOrDefault(ReverbPreset.OFF)
@@ -2013,7 +2045,14 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       ExoPlayer.Builder(this)
         .setMediaSourceFactory(createMediaSourceFactory())
         .setRenderersFactory(
-          createRenderersFactory(eqProcessor, silenceProcessor, duckProcessor, stereoWidener, spatialReverb),
+          createRenderersFactory(
+            eqProcessor,
+            silenceProcessor,
+            duckProcessor,
+            stereoWidener,
+            spatialReverb,
+            hapticsProcessor,
+          ),
         )
         .setLoadControl(
           DefaultLoadControl.Builder()
@@ -2032,6 +2071,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO)
             .build(),
           false,
         )
@@ -2044,6 +2084,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     playerDuckProcessors[player] = duckProcessor
     playerStereoWideners[player] = stereoWidener
     playerEqProcessors[player] = eqProcessor
+    playerHapticsProcessors[player] = hapticsProcessor
 
     player.apply {
       runBlocking {
@@ -3375,7 +3416,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                   it[AudioNormalizationKey]
                 } catch (e: Exception) {
                   null
-                }) ?: true
+                }) ?: false
               }
               .first()
           }
@@ -3395,24 +3436,26 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         val presetOffsetMb = loudnessPreset.gainOffsetMb
 
         if (currentMediaId != null) {
-          val format =
-            if (normalizeAudio) {
-              withContext(Dispatchers.IO) { database.format(currentMediaId).first() }
-            } else null
+          val format = withContext(Dispatchers.IO) { database.format(currentMediaId).first() }
 
-          Timber.tag(TAG).d("Audio normalization enabled: $normalizeAudio, preset: $loudnessPreset")
+          val mimeAndCodec = "${format?.mimeType.orEmpty()} ${format?.codecs.orEmpty()}".lowercase()
+          val isSpatialTrack = SPATIAL_MIME_MARKERS.any { mimeAndCodec.contains(it) }
+          val spatialMakeupMb = if (isSpatialTrack) SPATIAL_MAKEUP_GAIN_MB else 0
+
+          Timber.tag(TAG).d("Audio normalization enabled: $normalizeAudio, preset: $loudnessPreset, spatial=$isSpatialTrack")
           Timber.tag(TAG)
             .d(
               "Format loudnessDb: ${format?.loudnessDb}, perceptualLoudnessDb: ${format?.perceptualLoudnessDb}",
             )
 
-          val loudness = format?.loudnessDb ?: format?.perceptualLoudnessDb
+          val loudness =
+            if (normalizeAudio) (format?.loudnessDb ?: format?.perceptualLoudnessDb) else null
 
           withContext(Dispatchers.Main) {
-            // Normalization gain (0 when off or no metadata) plus the user's flat
-            // preset offset — Quiet/Loud/Aggressive apply even without metadata.
+            // Default normalization OFF (matching LastWave so loud masters aren't cut -3 to -6 dB),
+            // plus +6 dB makeup gain on Dolby Atmos / E-AC-3 / spatial tracks and user preset offset.
             val normalizationGain = loudness?.let { (-it.toFloat() * 100).toInt() } ?: 0
-            val targetGain = normalizationGain + presetOffsetMb
+            val targetGain = normalizationGain + spatialMakeupMb + presetOffsetMb
             val clampedGain = targetGain.coerceIn(MIN_GAIN_MB, MAX_GAIN_MB)
 
             if (clampedGain != 0) {
@@ -3646,8 +3689,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         currentQueue.hasNextPage() &&
         (hasPendingSongs ||
           (dataStore.get(AutoLoadMoreKey, true) &&
-            !(dataStore.get(DisableLoadMoreWhenRepeatAllKey, false) &&
-              player.repeatMode == REPEAT_MODE_ALL))) &&
+            player.repeatMode != REPEAT_MODE_ALL)) &&
         // A page already on its way for this queue is kept: cancelling it could
         // drop songs the queue has already handed out.
         !(loadMoreJob?.isActive == true && loadMoreQueue === currentQueue)
@@ -3892,7 +3934,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         return
       }
 
-      if (cachedRepeatMode == REPEAT_MODE_ALL && player.mediaItemCount > 0) {
+      if ((player.repeatMode == REPEAT_MODE_ALL || cachedRepeatMode == REPEAT_MODE_ALL) && player.mediaItemCount > 0) {
         player.seekTo(0, 0)
         player.prepare()
         if (player.playWhenReady) {
@@ -4091,6 +4133,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   }
 
   override fun onRepeatModeChanged(repeatMode: Int) {
+    cachedRepeatMode = repeatMode
     updateNotification()
     scope.launch { dataStore.edit { settings -> settings[RepeatModeKey] = repeatMode } }
 
@@ -4671,6 +4714,17 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   private fun createCacheDataSource(): CacheDataSource.Factory {
     val useCronet = false
 
+    val streamRefresher =
+      com.music.echo.playback.ChunkedDataSource.StreamRefresher { failedUri ->
+        val refreshed =
+          echo.music.iad1tya.utils.InnerTubeXResolver.refreshStreamForUrl(failedUri.toString())
+            ?: return@StreamRefresher null
+        com.music.echo.playback.ChunkedDataSource.Replacement(
+          uri = android.net.Uri.parse(refreshed.first),
+          headers = refreshed.second,
+        )
+      }
+
     val upstreamFactory =
       if (useCronet) {
         try {
@@ -4683,10 +4737,18 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           )
         } catch (e: Exception) {
           Timber.tag(TAG).e(e, "Failed to initialize Cronet, falling back to OkHttp")
-          com.music.echo.playback.ChunkedDataSource.Factory(createOkHttpFactory(), 1024 * 1024L)
+          com.music.echo.playback.ChunkedDataSource.Factory(
+            createOkHttpFactory(),
+            CHUNK_LENGTH,
+            streamRefresher,
+          )
         }
       } else {
-        com.music.echo.playback.ChunkedDataSource.Factory(createOkHttpFactory(), 1024 * 1024L)
+        com.music.echo.playback.ChunkedDataSource.Factory(
+          createOkHttpFactory(),
+          CHUNK_LENGTH,
+          streamRefresher,
+        )
       }
 
     return CacheDataSource.Factory()
@@ -5131,6 +5193,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                     knownDuration,
                     mediaId,
                     dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                    enableAtmos = dataStore.get(echo.music.iad1tya.constants.DolbyAtmosEnabledKey, true),
                   )
                 } else null)
                   ?: ExtraAudioSources.resolveAsAddonStream(
@@ -5138,6 +5201,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                     artist = knownArtist,
                     enableMonochrome = dataStore.get(MonochromeSourceEnabledKey, false),
                     enableJioSaavn = dataStore.get(JioSaavnSourceEnabledKey, false),
+                    expectedDurationMs = knownDuration,
                   )
               } else null
             Timber.tag("MusicService")
@@ -5146,7 +5210,29 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
               )
             if (extStream != null) {
               isAddonStream = true
-              val flac = extStream.format.contains("flac", ignoreCase = true)
+              val fmt = extStream.format.lowercase()
+              val codecLower = extStream.codec?.lowercase().orEmpty()
+              val flac = fmt.contains("flac") || codecLower.contains("flac")
+              val alac = fmt.contains("alac") || codecLower.contains("alac")
+              val atmos = fmt.contains("ec-3") || fmt.contains("eac3") || codecLower.contains("ec-3") || codecLower.contains("atmos")
+              val reportedRateHz =
+                extStream.sampleRate?.let { if (it > 1000.0) it.toInt() else (it * 1000.0).toInt() }
+                  ?.takeIf { it > 0 }
+                  ?: if (flac || alac) 44100 else 48000
+              val reportedBitrate =
+                extStream.bitrate?.takeIf { it > 0 }
+                  ?: when {
+                    flac || alac -> if (reportedRateHz > 48000) 2_304_000 else 1_411_000
+                    atmos -> 768_000
+                    else -> 320_000
+                  }
+              val mimeType =
+                when {
+                  flac -> "audio/flac"
+                  alac -> "audio/mp4"
+                  atmos -> "audio/eac3-joc"
+                  else -> "audio/mpeg"
+                }
               Result.success(
                 PlaybackData(
                   audioConfig = null,
@@ -5156,18 +5242,19 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                     PlayerResponse.StreamingData.Format(
                       itag = 0,
                       url = extStream.url,
-                      mimeType = if (flac) "audio/flac" else "audio/mpeg",
-                      bitrate = if (flac) 1411000 else 320000,
+                      mimeType = mimeType,
+                      bitrate = reportedBitrate,
                       width = null,
                       height = null,
                       contentLength = null,
-                      quality = extStream.quality,
+                      quality = extStream.quality.ifBlank { extStream.streamQuality },
                       fps = null,
                       qualityLabel = null,
-                      averageBitrate = if (flac) 1411000 else 320000,
-                      audioQuality = "AUDIO_QUALITY_LOSSLESS",
+                      averageBitrate = reportedBitrate,
+                      audioQuality =
+                        if (flac || alac || atmos) "AUDIO_QUALITY_LOSSLESS" else "AUDIO_QUALITY_HIGH",
                       approxDurationMs = null,
-                      audioSampleRate = if (flac) 44100 else 48000,
+                      audioSampleRate = reportedRateHz,
                       audioChannels = 2,
                       loudnessDb = null,
                       lastModified = null,
@@ -5358,6 +5445,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     duckProcessor: AutomixDuckAudioProcessor,
     stereoWidener: StereoWidenerAudioProcessor,
     spatialReverb: SpatialReverbAudioProcessor,
+    hapticsProcessor: MusicHapticsAudioProcessor,
   ) =
     object : DefaultRenderersFactory(this) {
         override fun buildAudioSink(
@@ -5377,6 +5465,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                     silenceProcessor,
                     stereoWidener,
                     spatialReverb,
+                    hapticsProcessor,
                   ),
                   SilenceSkippingAudioProcessor(2_000_000, 20_000, 256),
                   SonicAudioProcessor(),
@@ -5717,8 +5806,8 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       MusicWidgetReceiver.ACTION_REPEAT -> {
         val nextRepeat =
           when (player.repeatMode) {
-            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ONE
+            Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ALL
             else -> Player.REPEAT_MODE_OFF
           }
         player.repeatMode = nextRepeat
@@ -5892,6 +5981,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                 knownDuration,
                 mediaId,
                 dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                enableAtmos = dataStore.get(echo.music.iad1tya.constants.DolbyAtmosEnabledKey, true),
               )
             } else null)
               ?: ExtraAudioSources.resolveAsAddonStream(
@@ -5899,6 +5989,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                 artist = knownArtist,
                 enableMonochrome = monoEnabled,
                 enableJioSaavn = saavnEnabled,
+                expectedDurationMs = knownDuration,
               )
           if (!isPreferredAddonGenerationCurrent(resolutionGeneration)) return@withContext null
           if (extensionStream != null) return@withContext extensionStream.url
@@ -6815,7 +6906,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       // below the threshold of audibility. Coarse steps (the old 100ms) make the fade
       // a stepped "zipper"/click; at 15ms the ramp sounds continuous. Volume writes are
       // near-free, so the extra steps cost nothing meaningful.
-      val steps = (duration / 15L).toInt().coerceIn(50, 800)
+      val steps = (duration / 12L).toInt().coerceIn(60, 1000)
       val stepTime = duration / steps
       val startVolume =
         try {
@@ -6824,20 +6915,20 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           1f
         }
 
-      // Bass-swap ducking (DJ blend only): cut the outgoing track's low end as it
-      // drops and hold the incoming track's low end back until it takes over, so
-      // two full basslines don't sum into mud during the overlap.
+      // Bass-swap ducking (DJ blend only): hold outgoing groove until the midpoint handoff,
+      // then swap low-end cleanly with zero +3 dB midpoint clipping (LastWave MixCurve style).
       val outDuck = fadingPlayer?.let { playerDuckProcessors[it] }
       val inDuck = playerDuckProcessors[player]
+      val mixShape =
+        if (djPlan != null) {
+          echo.music.iad1tya.playback.crossfade.EqualPowerCurve.MixShape.BASS_SWAP
+        } else {
+          echo.music.iad1tya.playback.crossfade.EqualPowerCurve.MixShape.HOLD_OUTGOING
+        }
 
-      // Equal-power curve: delegate to EqualPowerCurve for constant acoustic power
       fun equalPowerIn(edge0: Float, edge1: Float, x: Float): Float {
         val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
         return echo.music.iad1tya.playback.crossfade.EqualPowerCurve.calculateGains(t).incomingGain
-      }
-      fun equalPowerOut(edge0: Float, edge1: Float, x: Float): Float {
-        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
-        return echo.music.iad1tya.playback.crossfade.EqualPowerCurve.calculateGains(t).outgoingGain
       }
 
       try {
@@ -6863,7 +6954,11 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           }
 
           val progress = (i / steps.toFloat()).coerceIn(0f, 1f)
-          val gains = echo.music.iad1tya.playback.crossfade.EqualPowerCurve.calculateGains(progress)
+          val gains =
+            echo.music.iad1tya.playback.crossfade.EqualPowerCurve.calculateMixGains(
+              progress,
+              shape = mixShape,
+            )
 
           try {
             player.volume = startVolume * gains.incomingGain
@@ -6873,10 +6968,14 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           }
 
           if (djPlan != null) {
-            // Outgoing bass cuts through the same 0.45-1.0 window it fades
-            // out in; incoming bass fills back in through 0-0.55.
-            outDuck?.setMix(equalPowerIn(0.45f, 1f, progress))
-            inDuck?.setMix(1f - equalPowerIn(0f, 0.55f, progress))
+            // Club-style bass swap: incoming lows stay tucked until 0.35 and bloom by 0.65;
+            // outgoing lows carry through 0.40 and drop cleanly by 0.72 so two kicks never clash.
+            outDuck?.setMix(equalPowerIn(0.40f, 0.72f, progress))
+            inDuck?.setMix(1f - equalPowerIn(0.35f, 0.65f, progress))
+          } else {
+            // Gentle low-end pocket even on non-analyzed crossfades (Apple Music feel).
+            outDuck?.setMix(equalPowerIn(0.45f, 0.90f, progress) * 0.65f)
+            inDuck?.setMix((1f - equalPowerIn(0.15f, 0.60f, progress)) * 0.65f)
           }
 
           delay(stepTime)
@@ -7001,8 +7100,11 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
     // Wide enough for AGGRESSIVE preset (+700mB) stacked on top of positive
     // loudness-normalization gain, without letting the two combine into distortion.
-    private const val MAX_GAIN_MB = 1000
+    private const val MAX_GAIN_MB = 1500
     private const val MIN_GAIN_MB = -1500
+    private const val SPATIAL_MAKEUP_GAIN_MB = 600
+    private val SPATIAL_MIME_MARKERS =
+      listOf("eac3", "ec-3", "ac-3", "ac3", "ac4", "mha1", "mhm1", "atmos", "dolby")
 
     /** Fixed side-channel boost applied when the spatial-audio toggle is on. */
     private const val SPATIAL_AUDIO_WIDTH = 1.4f
@@ -7235,6 +7337,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                       addonDuration,
                       mediaId,
                       dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                      enableAtmos = dataStore.get(echo.music.iad1tya.constants.DolbyAtmosEnabledKey, true),
                     )
                   } else null)
                     ?: ExtraAudioSources.resolveAsAddonStream(
@@ -7242,11 +7345,38 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                       artist = addonArtist,
                       enableMonochrome = monoPreload,
                       enableJioSaavn = saavnPreload,
+                      expectedDurationMs = addonDuration,
                     )
               }
 
               if (extStream != null) {
-                val flac = extStream.format.contains("flac", ignoreCase = true)
+                val fmt = extStream.format.lowercase()
+                val codecLower = extStream.codec?.lowercase().orEmpty()
+                val flac = fmt.contains("flac") || codecLower.contains("flac")
+                val alac = fmt.contains("alac") || codecLower.contains("alac")
+                val atmos =
+                  fmt.contains("ec-3") ||
+                    fmt.contains("eac3") ||
+                    codecLower.contains("ec-3") ||
+                    codecLower.contains("atmos")
+                val reportedRateHz =
+                  extStream.sampleRate?.let { if (it > 1000.0) it.toInt() else (it * 1000.0).toInt() }
+                    ?.takeIf { it > 0 }
+                    ?: if (flac || alac) 44100 else 48000
+                val reportedBitrate =
+                  extStream.bitrate?.takeIf { it > 0 }
+                    ?: when {
+                      flac || alac -> if (reportedRateHz > 48000) 2_304_000 else 1_411_000
+                      atmos -> 768_000
+                      else -> 320_000
+                    }
+                val mimeType =
+                  when {
+                    flac -> "audio/flac"
+                    alac -> "audio/mp4"
+                    atmos -> "audio/eac3-joc"
+                    else -> "audio/mpeg"
+                  }
                 val playback =
                   PlaybackData(
                     audioConfig = null,
@@ -7256,18 +7386,19 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                       PlayerResponse.StreamingData.Format(
                         itag = 0,
                         url = extStream.url,
-                        mimeType = if (flac) "audio/flac" else "audio/mpeg",
-                        bitrate = if (flac) 1411000 else 320000,
+                        mimeType = mimeType,
+                        bitrate = reportedBitrate,
                         width = null,
                         height = null,
                         contentLength = null,
-                        quality = extStream.quality,
+                        quality = extStream.quality.ifBlank { extStream.streamQuality },
                         fps = null,
                         qualityLabel = null,
-                        averageBitrate = if (flac) 1411000 else 320000,
-                        audioQuality = "AUDIO_QUALITY_LOSSLESS",
+                        averageBitrate = reportedBitrate,
+                        audioQuality =
+                          if (flac || alac || atmos) "AUDIO_QUALITY_LOSSLESS" else "AUDIO_QUALITY_HIGH",
                         approxDurationMs = null,
-                        audioSampleRate = if (flac) 44100 else 48000,
+                        audioSampleRate = reportedRateHz,
                         audioChannels = 2,
                         loudnessDb = null,
                         lastModified = null,

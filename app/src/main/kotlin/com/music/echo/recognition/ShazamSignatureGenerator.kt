@@ -71,6 +71,8 @@ internal object ShazamSignatureGenerator {
       return encodeSignature()
     }
 
+    fun peakCount(): Int = totalPeaks
+
     private fun feedSamples(pcm: ShortArray, start: Int, count: Int) {
       for (k in start until start + count) {
         samplesRing[samplesPos] = pcm[k].toInt()
@@ -155,9 +157,12 @@ internal object ShazamSignatureGenerator {
         val peakMagAfter = ln(max(1.0 / 64.0, fftMinus46[binPos + 1])) * 1477.3 + 6144
 
         val peakVariation1 = peakMag * 2 - peakMagBefore - peakMagAfter
+        if (!peakVariation1.isFinite() || peakVariation1 <= 1e-6) continue
         val peakVariation2 = (peakMagAfter - peakMagBefore) * 32 / peakVariation1
+        if (!peakVariation2.isFinite()) continue
 
         val correctedBin = binPos * 64.0 + peakVariation2
+        if (!correctedBin.isFinite()) continue
         val frequencyHz = correctedBin * (16000.0 / 2.0 / 1024.0 / 64.0)
 
         val band =
@@ -193,15 +198,15 @@ internal object ShazamSignatureGenerator {
 
         for (peak in peaks) {
           val diff = peak.fftPassNumber - prevFftPassNumber
+          if (diff < 0) continue
           if (diff >= 255) {
-
             peakBuf.write(0xFF)
             writeLittleEndian32(peakBuf, peak.fftPassNumber)
-            prevFftPassNumber = peak.fftPassNumber
+          } else {
+            peakBuf.write(diff)
           }
-          peakBuf.write(peak.fftPassNumber - prevFftPassNumber)
-          writeLittleEndian16(peakBuf, peak.peakMagnitude)
-          writeLittleEndian16(peakBuf, peak.correctedPeakFrequencyBin)
+          writeLittleEndian16(peakBuf, peak.peakMagnitude.coerceIn(0, 0xFFFF))
+          writeLittleEndian16(peakBuf, peak.correctedPeakFrequencyBin.coerceIn(0, 0xFFFF))
           prevFftPassNumber = peak.fftPassNumber
         }
 

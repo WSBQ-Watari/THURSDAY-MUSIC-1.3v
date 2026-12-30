@@ -284,7 +284,7 @@ fun Queue(
   var locked by rememberPreference(QueueEditLockKey, defaultValue = false)
 
   val (useNewPlayerDesign, onUseNewPlayerDesignChange) =
-    rememberPreference(UseNewPlayerDesignKey, defaultValue = true)
+    rememberPreference(UseNewPlayerDesignKey, defaultValue = false)
   val (showCommentButton) = rememberPreference(ShowCommentButtonKey, defaultValue = false)
 
   val coroutineScope = rememberCoroutineScope()
@@ -437,11 +437,20 @@ fun Queue(
           PlayerQueueButton(
             icon =
               when (repeatMode) {
-                Player.REPEAT_MODE_ALL -> R.drawable.repeat
-                Player.REPEAT_MODE_ONE -> R.drawable.repeat_one
+                Player.REPEAT_MODE_ALL -> R.drawable.repeat_on
+                Player.REPEAT_MODE_ONE -> R.drawable.repeat_one_on
                 else -> R.drawable.repeat
               },
-            onClick = { playerConnection.player.toggleRepeatMode() },
+            onClick = {
+              playerConnection.player.toggleRepeatMode()
+              val label =
+                when (playerConnection.player.repeatMode) {
+                  Player.REPEAT_MODE_ONE -> "Repeat: This song"
+                  Player.REPEAT_MODE_ALL -> "Repeat: Queue"
+                  else -> "Repeat: Off"
+                }
+              android.widget.Toast.makeText(context, label, android.widget.Toast.LENGTH_SHORT).show()
+            },
             isActive = repeatMode != Player.REPEAT_MODE_OFF,
             enabled = !isListenTogetherGuest,
             shape = repeatShape,
@@ -913,8 +922,8 @@ fun Queue(
               painter =
                 painterResource(
                   when (repeatMode) {
-                    Player.REPEAT_MODE_ALL -> R.drawable.repeat
-                    Player.REPEAT_MODE_ONE -> R.drawable.repeat_one
+                    Player.REPEAT_MODE_ALL -> R.drawable.repeat_on
+                    Player.REPEAT_MODE_ONE -> R.drawable.repeat_one_on
                     else -> R.drawable.repeat
                   },
                 ),

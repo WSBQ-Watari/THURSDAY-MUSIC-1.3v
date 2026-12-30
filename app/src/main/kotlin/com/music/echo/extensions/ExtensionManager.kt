@@ -8,10 +8,14 @@ import com.music.innertube.models.Artist
 import com.music.innertube.models.SongItem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import echo.music.iad1tya.utils.dataStore
+import echo.music.iad1tya.utils.TrackMatcher
 import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -40,10 +44,18 @@ data class AddonTrack(
   val id: String = "",
   val title: String = "",
   val artist: String = "",
+  val album: String? = null,
   val duration: Int? = null,
   val artworkURL: String? = null,
   val albumArtworkURL: String? = null,
-)
+  val audioQuality: String? = null,
+  val bitDepth: Int? = null,
+  val isExplicit: Boolean? = null,
+  val atmos: Boolean = false,
+) {
+  val isDolbyAtmos: Boolean
+    get() = atmos || ATMOS_HINT.containsMatchIn("${audioQuality.orEmpty()} $title")
+}
 
 @Serializable
 data class AddonStreamResponse(
@@ -53,6 +65,22 @@ data class AddonStreamResponse(
   val streamQuality: String = "",
   val audioQuality: String = "",
   val codec: String? = null,
+  val bitDepth: Int? = null,
+  val sampleRate: Double? = null,
+  val bitrate: Int? = null,
+  val atmos: Boolean = false,
+) {
+  val isDolbyAtmos: Boolean
+    get() = atmos || ATMOS_HINT.containsMatchIn("$format $quality $streamQuality $audioQuality ${codec.orEmpty()}")
+}
+
+private val ATMOS_HINT = Regex("""atmos|dolby|eac3[_-]?joc|ec-?3|ac-?4|mha1|mhm1""", RegexOption.IGNORE_CASE)
+
+@Serializable
+data class AddonManifestSetting(
+  val key: String = "",
+  val defaultValue: String? = null,
+  val options: List<String> = emptyList(),
 )
 
 @Serializable
@@ -60,6 +88,7 @@ data class AddonManifest(
   val id: String = "",
   val name: String = "",
   val version: String = "",
+  val settings: List<AddonManifestSetting> = emptyList(),
 )
 
 @Singleton
@@ -102,7 +131,79 @@ constructor(
       )
       .build()
   private val ADDONS_KEY = stringPreferencesKey("extensions_addons_list")
-  private val json = Json { ignoreUnknownKeys = true }
+  private val json = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    coerceInputValues = true
+  }
+  private val manifestCache = ConcurrentHashMap<String, Pair<Long, AddonManifest>>()
+  @Volatile private var consecutiveFailures = 0
+  @Volatile private var cooldownUntilMs = 0L
+
+  private fun isCoolingDown(): Boolean {
+    val cooling = System.currentTimeMillis() < cooldownUntilMs
+    if (!cooling && consecutiveFailures > 0) consecutiveFailures = 0
+    return cooling
+  }
+
+  private fun noteFailure() {
+    consecutiveFailures++
+    if (consecutiveFailures >= FAILURE_COOLDOWN_THRESHOLD) {
+      cooldownUntilMs = System.currentTimeMillis() + FAILURE_COOLDOWN_MS
+    }
+  }
+
+  private fun noteSuccess() {
+    consecutiveFailures = 0
+    cooldownUntilMs = 0L
+  }
+
+  private fun isDecoyStream(url: String?): Boolean {
+    if (url.isNullOrBlank()) return true
+    val lower = url.lowercase(Locale.ROOT)
+    return lower.contains("pranks-cdn") || lower.contains("definatelynagato")
+  }
+
+  private suspend fun fetchManifest(baseUrl: String): AddonManifest? {
+    val clean = sanitizeUrl(baseUrl)
+    val now = System.currentTimeMillis()
+    manifestCache[clean]?.let { (at, manifest) ->
+      if (now - at < MANIFEST_TTL_MS) return manifest
+    }
+    return runCatching {
+      val request = Request.Builder().url("$clean/manifest.json").build()
+      httpClient.newCall(request).execute().use { res ->
+        val body = res.body?.string()
+        if (res.isSuccessful && !body.isNullOrEmpty()) {
+          json.decodeFromString<AddonManifest>(body).also { manifestCache[clean] = now to it }
+        } else null
+      }
+    }.getOrNull()
+  }
+
+  private fun matchQualityOption(requested: String, options: List<String>): String {
+    if (options.isEmpty()) return requested
+    fun norm(v: String) = v.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+    val tiers = QUALITY_FALLBACK[requested] ?: listOf(requested)
+    for (tier in tiers) {
+      val words = QUALITY_WORDS[tier] ?: listOf(norm(tier))
+      for (word in words) {
+        options.firstOrNull { norm(it) == word }?.let { return it }
+      }
+    }
+    return requested
+  }
+
+  private suspend fun buildQualityQuery(baseUrl: String, tier: String, atmos: Boolean = false): String {
+    val manifest = fetchManifest(baseUrl)
+    val declared = manifest?.settings.orEmpty()
+    val params = LinkedHashMap<String, String>()
+    declared.forEach { s -> s.defaultValue?.let { if (s.key.isNotBlank()) params[s.key] = it } }
+    val options = declared.firstOrNull { it.key == "quality" }?.options.orEmpty()
+    params["quality"] = matchQualityOption(tier, options)
+    params["atmos"] = if (atmos) "auto" else "none"
+    return params.entries.joinToString("&") { "${encodeQuery(it.key)}=${encodeQuery(it.value)}" }
+  }
 
   fun sanitizeUrl(url: String): String {
     var u = url.trim()
@@ -204,126 +305,48 @@ constructor(
     return null
   }
 
-  private fun normalizeForMatch(value: String): String =
-    value.lowercase().replace(Regex("[\\p{Punct}]"), " ").replace(Regex("\\s+"), " ").trim()
-
   /**
-   * Strict replacement match. The old code returned the first addon result when nothing matched, so
-   * track N+1 played track N audio. Now null means "no usable replacement" and the caller falls
-   * back to YouTube.
-   *
-   * Three gates must pass before a catalogue track can replace the requested one:
-   * - the base titles (title without version qualifiers/credits) must cover each other, so
-   *   catalogue variants such as "Portami" vs "Portami via / Fabrizio Moro" still match;
-   * - any version qualifier the request carries ("remix", "live", "instrumental", ...) must also
-   *   appear in the candidate, so the plain original is never substituted for a requested remix
-   *   (and vice versa is still allowed, just scored lower);
-   * - when both sides name an artist, they must share an artist token. Artist agreement is a gate,
-   *   not a bonus: this is what stops a same-titled song by a different artist from being matched.
-   *
-   * Plain substring containment is deliberately not used: "Yes" is a substring of "Yesterday". A
-   * token pair matches only when one is a prefix of the other and the shorter is at least
-   * [MIN_TOKEN_MATCH_LEN] characters. Duration only breaks ties among otherwise equivalent
-   * candidates.
+   * Strict replacement match powered by [TrackMatcher] (Unicode-safe, ±5s duration tolerance,
+   * version/take consistency, and dubbed language conflict rejection).
    */
   private fun selectBestMatch(
     tracks: List<AddonTrack>,
     title: String,
     artist: String,
     durationMs: Long?,
+    preferAtmos: Boolean = true,
   ): AddonTrack? {
     if (tracks.isEmpty()) return null
-    val wantTokens = tokenize(title)
-    if (wantTokens.isEmpty()) return null
-    val wantQualifiers = wantTokens.filter { it in QUALIFIER_TOKENS }.toSet()
-    val wantBase = wantTokens.filterNot { it in QUALIFIER_TOKENS || it in CREDIT_TOKENS }
-    if (wantBase.isEmpty()) return null
-    val artistTokens = tokenize(artist)
+    val expectedSec = durationMs?.takeIf { it > 0 }?.div(1000L)?.toInt()
 
-    var best: AddonTrack? = null
-    var bestScore = Int.MIN_VALUE
-    for (track in tracks) {
-      if (track.id.isBlank() || track.title.isBlank()) continue
-      val gotTokens = tokenize(track.title)
-      if (gotTokens.isEmpty()) continue
-      val gotQualifiers = gotTokens.filter { it in QUALIFIER_TOKENS }.toSet()
-      val gotBase = gotTokens.filterNot { it in QUALIFIER_TOKENS || it in CREDIT_TOKENS }
-      if (gotBase.isEmpty()) continue
-      if (!coversAllTokens(gotBase, wantBase)) continue
-      // A qualifier the user asked for must exist in the candidate: a remix
-      // request must not be silently served the plain original.
-      if (!wantQualifiers.all { wanted -> gotQualifiers.any { tokensMatch(it, wanted) } }) {
-        continue
+    return tracks
+      .mapNotNull { track ->
+        if (track.id.isBlank() || track.title.isBlank()) return@mapNotNull null
+        // Strict Unicode-safe match with ±5s duration tolerance and dub/version rejection.
+        val score =
+          TrackMatcher.scoreAudioCandidate(
+            wantedTitle = title,
+            wantedArtist = artist,
+            expectedDurationSec = expectedSec,
+            candidateTitle = track.title,
+            candidateArtist = track.artist,
+            candidateDurationSec = track.duration,
+            candidateAlbum = track.album,
+            maxDurationDiffSec = 5,
+            candidateExplicit = track.isExplicit,
+          ) ?: return@mapNotNull null
+        val qualityBonus =
+          when {
+            preferAtmos && track.isDolbyAtmos -> 60
+            (track.bitDepth ?: 0) > 16 ||
+              track.audioQuality?.contains("HI_RES", ignoreCase = true) == true ||
+              track.audioQuality?.contains("HI-RES", ignoreCase = true) == true -> 40
+            else -> 0
+          }
+        track to (score + qualityBonus)
       }
-      val artistMatched = artistMatches(artistTokens, tokenize(track.artist))
-      // Never substitute a different artist when both sides name one.
-      if (artistTokens.isNotEmpty() && !artistMatched) continue
-
-      // Exact base agreement is the strongest signal; partial coverage is
-      // tolerated for catalogue variants but ranks below it.
-      var score =
-        if (gotBase == wantBase) 100
-        else
-          (gotBase.count { got -> wantBase.any { tokensMatch(got, it) } }.toFloat() /
-              maxOf(gotBase.size, wantBase.size) * 60)
-            .toInt()
-      if (artistMatched) score += 60
-      if (gotQualifiers == wantQualifiers) score += 20
-      else if (wantQualifiers.isEmpty()) score -= gotQualifiers.size * 5
-      if (durationMs != null && durationMs > 0 && track.duration != null && track.duration > 0) {
-        val diffMs = kotlin.math.abs(track.duration * 1000L - durationMs)
-        if (diffMs <= 8_000L) score += 10 else if (diffMs <= 20_000L) score += 3
-      }
-      if (score > bestScore) {
-        bestScore = score
-        best = track
-      }
-    }
-    return best
-  }
-
-  /** Normalizes then splits a value into matchable word tokens. */
-  private fun tokenize(value: String): List<String> =
-    normalizeForMatch(value).split(" ").filter { it.isNotBlank() }
-
-  /**
-   * True when the requested artist and the catalogue artist share at least one significant token
-   * exactly. Generic function/credit markers ("the", "and", "feat", ...) are ignored, otherwise
-   * "The Fray" and "The Band" would both match on "the" and a same-titled song by another artist
-   * would pass. The remaining tokens keep a 2-character minimum so meaningful short names such as
-   * "dj", "mc", "lil" and "los" still match.
-   */
-  private fun artistMatches(want: List<String>, got: List<String>): Boolean {
-    val wantSig = want.filter { it.length >= 2 && it !in ARTIST_STOP_TOKENS }
-    val gotSig = got.filter { it.length >= 2 && it !in ARTIST_STOP_TOKENS }
-    if (wantSig.isEmpty() || gotSig.isEmpty()) return false
-    return wantSig.any { it in gotSig }
-  }
-
-  /**
-   * True when every token of the shorter list is matched by a token of the longer one. Extra words
-   * on the longer side are tolerated so catalogue decorations ("Portami via /") do not prevent a
-   * match, but a token of the shorter side with no counterpart does.
-   */
-  private fun coversAllTokens(shorter: List<String>, longer: List<String>): Boolean {
-    if (shorter.isEmpty() || longer.isEmpty()) return false
-    val (fewer, more) = if (shorter.size <= longer.size) shorter to longer else longer to shorter
-    return fewer.all { token -> more.any { tokensMatch(token, it) } }
-  }
-
-  /**
-   * Token match: equality, or a short inflection-style prefix ("love" vs "lover", "run" vs
-   * "running"). A prefix must be at least [MIN_TOKEN_MATCH_LEN] characters *and* the longer token
-   * may exceed it by at most [MAX_PREFIX_SUFFIX_LEN] characters. The length minimum alone was not
-   * enough: a three-character prefix like "yes" still matched "yesterday", so the suffix bound is
-   * what actually rejects unrelated words.
-   */
-  private fun tokensMatch(a: String, b: String): Boolean {
-    if (a == b) return true
-    val shorter = if (a.length <= b.length) a else b
-    val longer = if (a.length <= b.length) b else a
-    if (shorter.length < MIN_TOKEN_MATCH_LEN) return false
-    return longer.startsWith(shorter) && longer.length - shorter.length <= MAX_PREFIX_SUFFIX_LEN
+      .maxByOrNull { it.second }
+      ?.first
   }
 
   suspend fun search(query: String): List<SongItem> =
@@ -442,20 +465,31 @@ constructor(
     duration: Long?,
     videoId: String,
     preferredAddonId: String? = null,
+    enableAtmos: Boolean = true,
   ): AddonStreamResponse? =
     withContext(Dispatchers.IO) {
       val addons = getAddons().filter { it.enabled }
       val preferredAddon = addons.firstOrNull { it.id == preferredAddonId }
       val selectedAddons = if (preferredAddon == null) addons else listOf(preferredAddon)
       if (selectedAddons.isEmpty()) return@withContext null
+      if (!videoId.startsWith("addon_") && isCoolingDown()) return@withContext null
+
+      val qualityLadder = if (enableAtmos) QUALITY_LADDER_ATMOS else QUALITY_LADDER_LOSSLESS
 
       if (videoId.startsWith("addon_")) {
         val directMatch = findAddonForFullId(videoId, selectedAddons)
         if (directMatch != null && directMatch.second.isNotBlank()) {
           val (targetAddon, trackId) = directMatch
-          val streamUrlReq =
-            "${baseUrlFor(targetAddon).removeSuffix("/")}/stream/${Uri.encode(trackId)}?quality=LOSSLESS"
-          return@withContext fetchStream(streamUrlReq)
+          val base = baseUrlFor(targetAddon).removeSuffix("/")
+          for (tier in qualityLadder) {
+            val query = buildQualityQuery(base, tier, atmos = enableAtmos)
+            val streamData = fetchStream("$base/stream/${Uri.encode(trackId)}?$query")
+            if (streamData != null) {
+              noteSuccess()
+              return@withContext streamData
+            }
+          }
+          return@withContext null
         } else if (preferredAddonId == null) {
           return@withContext null
         }
@@ -502,7 +536,8 @@ constructor(
           var match: AddonTrack? = null
           for ((query, wantTitle, wantArtist) in candidates) {
             android.util.Log.d("ExtensionManager", "Searching add-on $searchBase for $query")
-            val searchUrl = "${searchBase.removeSuffix("/")}/search?q=${encodeQuery(query)}"
+            val searchUrl =
+              "${searchBase.removeSuffix("/")}/search?q=${encodeQuery(query)}&atmos=${if (enableAtmos) "auto" else "none"}"
             val searchResponse =
               try {
                 httpClient.newCall(Request.Builder().url(searchUrl).build()).execute()
@@ -539,6 +574,7 @@ constructor(
                       wantTitle,
                       wantArtist,
                       duration,
+                      preferAtmos = enableAtmos,
                     )
                   }
                 }
@@ -565,33 +601,60 @@ constructor(
             "ExtensionManager",
             "Matched track: ${matchedTrack.title} by ${matchedTrack.artist}. Fetching stream...",
           )
-          val streamUrlReq =
-            "${searchBase.removeSuffix("/")}/stream/${Uri.encode(matchedTrack.id)}?quality=LOSSLESS"
-          val streamData = fetchStream(streamUrlReq)
-          if (streamData != null) return@withContext streamData
+          val cleanBase = searchBase.removeSuffix("/")
+          // Try Dolby Atmos (if enabled) -> Hi-Res -> lossless -> 320 kbps.
+          for (tier in qualityLadder) {
+            val query = buildQualityQuery(cleanBase, tier, atmos = enableAtmos)
+            val streamData = fetchStream("$cleanBase/stream/${Uri.encode(matchedTrack.id)}?$query")
+            if (streamData != null) {
+              noteSuccess()
+              return@withContext streamData
+            }
+          }
         }
       }
+      noteFailure()
       null
     }
 
-  private fun fetchStream(url: String): AddonStreamResponse? =
-    try {
-      httpClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
-        val body = response.body?.string()
-        if (response.isSuccessful && !body.isNullOrEmpty()) {
-          json.decodeFromString<AddonStreamResponse>(body)
-        } else {
-          android.util.Log.e(
-            "ExtensionManager",
-            "Stream request failed: ${response.code} ${response.message}",
-          )
-          null
+  private suspend fun fetchStream(url: String): AddonStreamResponse? {
+    repeat(2) { attempt ->
+      try {
+        val req =
+          Request.Builder()
+            .url(url)
+            .header("X-LW-Intent", "stream")
+            .header("User-Agent", "ThursdayMusic-Player/1.3")
+            .build()
+        httpClient.newCall(req).execute().use { response ->
+          if (response.code == 429 && attempt == 0) {
+            val retryAfterMs =
+              response.header("Retry-After")?.trim()?.toLongOrNull()?.times(1_000L)
+                ?.coerceIn(0L, 2_000L) ?: 1_000L
+            delay(retryAfterMs)
+            return@use
+          }
+          val body = response.body?.string()
+          if (response.isSuccessful && !body.isNullOrEmpty()) {
+            val parsed = json.decodeFromString<AddonStreamResponse>(body)
+            if (parsed.url.isNotBlank() && !isDecoyStream(parsed.url)) {
+              return parsed
+            }
+          } else {
+            android.util.Log.e(
+              "ExtensionManager",
+              "Stream request failed: ${response.code} ${response.message}",
+            )
+          }
+          return null
         }
+      } catch (e: Exception) {
+        android.util.Log.e("ExtensionManager", "Add-on stream request failed", e)
+        return null
       }
-    } catch (e: Exception) {
-      android.util.Log.e("ExtensionManager", "Add-on stream request failed", e)
-      null
     }
+    return null
+  }
 
   /**
    * True when [e], thrown by `Call.execute()`, means the host itself could not be reached (DNS,
@@ -634,56 +697,28 @@ constructor(
   }
 
   private companion object {
+    const val MANIFEST_TTL_MS = 10 * 60_000L
+    const val FAILURE_COOLDOWN_THRESHOLD = 3
+    const val FAILURE_COOLDOWN_MS = 30_000L
+    val QUALITY_LADDER_ATMOS = listOf("atmos", "hi_res", "lossless", "high")
+    val QUALITY_LADDER_LOSSLESS = listOf("hi_res", "lossless", "high")
+    val QUALITY_WORDS =
+      mapOf(
+        "atmos" to listOf("atmos", "dolbyatmos", "spatial"),
+        "hi_res" to listOf("hires", "hireslossless", "max", "24bit", "hiresflac"),
+        "lossless" to listOf("lossless", "flac", "cd", "16bit"),
+        "high" to listOf("high", "320", "320kbps", "mp3320"),
+        "low" to listOf("low", "96", "128", "normal", "datasaver"),
+      )
+    val QUALITY_FALLBACK =
+      mapOf(
+        "atmos" to listOf("atmos", "hi_res", "lossless"),
+        "hi_res" to listOf("hi_res", "lossless"),
+        "lossless" to listOf("lossless", "hi_res"),
+      )
+
     /** Isolated BitChord source prefixes tried when the configured one fails. */
     val BASE_ALTERNATIVES = listOf("", "/c", "/a")
     val SOURCE_PREFIXES = setOf("a", "b", "c")
-    /** Shortest token pair accepted as a title match, so "yes" != "yesterday". */
-    const val MIN_TOKEN_MATCH_LEN = 3
-
-    /**
-     * Longest suffix a longer token may have over a shorter prefix token for the pair to still
-     * count as the same word ("love"/"lover" = 1, "run"/"running" = 4). Bounds "yes" vs "yesterday"
-     * (6) out.
-     */
-    const val MAX_PREFIX_SUFFIX_LEN = 4
-
-    /**
-     * Tokens that describe a specific rendition of a song. Unless the user requested the same
-     * qualifier, a candidate carrying it is not the same audio, so the request must not be
-     * satisfied by a different version.
-     */
-    val QUALIFIER_TOKENS =
-      setOf(
-        "remix",
-        "rmx",
-        "remaster",
-        "remastered",
-        "live",
-        "instrumental",
-        "acoustic",
-        "extended",
-        "radio",
-        "edit",
-        "demo",
-        "deluxe",
-        "version",
-        "sped",
-        "slowed",
-        "reverb",
-        "cover",
-        "karaoke",
-        "mix",
-        "unplugged",
-      )
-
-    /** Credit markers that decorate a title without changing the song. */
-    val CREDIT_TOKENS = setOf("feat", "ft", "featuring", "prod")
-
-    /**
-     * Tokens that are too generic to prove two artists are the same. Excluded from the artist gate
-     * so "The Fray" cannot match "The Band" on "the".
-     */
-    val ARTIST_STOP_TOKENS =
-      setOf("the", "and", "of", "with", "feat", "ft", "featuring", "prod", "vs")
   }
 }

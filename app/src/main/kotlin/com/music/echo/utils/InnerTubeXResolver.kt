@@ -252,22 +252,27 @@ object InnerTubeXResolver {
     maxKbps: Int,
     skipClients: Set<String> = emptySet(),
     requireM4a: Boolean = false,
+    preferPremium: Boolean = !com.music.innertube.YouTube.cookie.isNullOrBlank(),
   ): Extracted? {
     innerTube.cookie = com.music.innertube.YouTube.cookie
     innerTube.visitorData = com.music.innertube.YouTube.visitorData
     innerTube.locale = YouTubeLocale(gl = "US", hl = "en")
+    // Exclude iOS/iPadOS/SABR clients whose direct URLs stop with HTTP 403 mid-song (~1 MiB cap).
+    val combinedExcluded = excludedFor(videoId) + skipClients + APPLE_CLIENTS
     val stream =
       extractor.extract(
         videoId = videoId,
         hints =
           ContentHints()
-            .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
-        excludedClients = excludedFor(videoId) + skipClients,
+            .withStreamCapabilities(allowHls = true, allowSabr = false, allowBoundedRange = true),
+        excludedClients = combinedExcluded,
         audioQuality =
           when {
             requireM4a -> AudioQuality.MP4
             maxKbps <= LOW_KBPS -> AudioQuality.LOW
-            maxKbps > 160 -> AudioQuality.HIGH
+            // HIGH is a raw max-bitrate sort that can pick AAC 128 over Opus 160;
+            // reserve HIGH for Premium 256k (itag 141/774) and use AUTO (Opus-first) otherwise.
+            preferPremium && maxKbps > 160 -> AudioQuality.HIGH
             else -> AudioQuality.AUTO
           },
         clientPlaybackNonce = generateClientPlaybackNonce(),
@@ -294,6 +299,35 @@ object InnerTubeXResolver {
     if (minted.size >= MAX_REMEMBERED) minted.clear()
     minted[extracted.url] = extracted
     return extracted
+  }
+
+  /**
+   * Synchronously refreshes a rejected/expired googlevideo URL at the same itag so
+   * [ChunkedDataSource] can keep streaming seamlessly from the current byte offset.
+   */
+  fun refreshStreamForUrl(failedUrl: String): Pair<String, Map<String, String>>? {
+    val refused = minted[failedUrl] ?: return null
+    val videoId = onRefused(failedUrl) ?: return null
+    val refreshed =
+      runCatching {
+        kotlinx.coroutines.runBlocking {
+          kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+            extract(
+              videoId = videoId,
+              maxKbps = if (refused.kbps > 160) 320 else 160,
+              skipClients = setOf(refused.profileId),
+            )
+          }
+        }
+      }.getOrNull() ?: return null
+    // Only reuse in place when itag/size matches so byte offsets stay strictly aligned.
+    if (refused.itag > 0 && refreshed.itag > 0 && refused.itag != refreshed.itag) return null
+    if (refused.contentLength != null && refreshed.contentLength != null &&
+      refused.contentLength != refreshed.contentLength
+    ) {
+      return null
+    }
+    return refreshed.url to refreshed.headers
   }
 
   /** Headers the media fetch for [url] must carry, when InnerTubeX minted it. */
@@ -333,8 +367,9 @@ object InnerTubeXResolver {
     return entries.keys.toSet()
   }
 
+  private val APPLE_CLIENTS = setOf("VISIONOS_SABR", "IOS", "IOS_SABR", "IOS_MUSIC", "IPADOS")
   private const val PLAYER_CONFIG_URL =
-    "https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json"
+    "https://raw.githubusercontent.com/MetrolistGroup/faraday/master/registry/player_configs.json"
   private const val LOW_KBPS = 64
   private const val EXCLUDE_MS = 10 * 60 * 1000L
   private const val MAX_REMEMBERED = 64

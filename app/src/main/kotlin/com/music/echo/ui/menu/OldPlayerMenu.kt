@@ -360,6 +360,13 @@ fun OldPlayerMenu(
               onClick = {
                 onDismiss()
                 bottomSheetPageState.show {
+                  val menuLyrics by playerConnection.currentLyrics.collectAsState(initial = null)
+                  val shareLines =
+                    remember(menuLyrics?.lyrics) {
+                      echo.music.iad1tya.utils.BestPartHelper.extractShareableLines(
+                        menuLyrics?.lyrics,
+                      )
+                    }
                   SongShareSheet(
                     songTitle = mediaMetadata.title,
                     artistName = mediaMetadata.artists.joinToString(", ") { it.name },
@@ -367,6 +374,7 @@ fun OldPlayerMenu(
                     thumbnailUrl = mediaMetadata.thumbnailUrl,
                     shareUrl = "https://music.youtube.com/watch?v=${mediaMetadata.id}",
                     durationSeconds = mediaMetadata.duration,
+                    lyricsLines = shareLines,
                     onDismiss = { bottomSheetPageState.dismiss() },
                   )
                 }
@@ -655,9 +663,8 @@ fun OldPlayerMenu(
                       painter =
                         painterResource(
                           when (repeatMode) {
-                            Player.REPEAT_MODE_OFF,
-                            Player.REPEAT_MODE_ALL -> R.drawable.repeat
-                            Player.REPEAT_MODE_ONE -> R.drawable.repeat_one
+                            Player.REPEAT_MODE_ALL -> R.drawable.repeat_on
+                            Player.REPEAT_MODE_ONE -> R.drawable.repeat_one_on
                             else -> R.drawable.repeat
                           },
                         ),

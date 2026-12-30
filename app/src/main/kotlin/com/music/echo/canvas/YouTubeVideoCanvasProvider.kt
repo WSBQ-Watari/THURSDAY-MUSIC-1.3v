@@ -4,6 +4,7 @@ import com.music.innertube.NewPipeExtractor
 import com.music.innertube.YouTube
 import com.music.innertube.models.SongItem
 import com.music.innertube.models.YouTubeClient
+import echo.music.iad1tya.utils.TrackMatcher
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
@@ -14,109 +15,27 @@ object YouTubeVideoCanvasProvider {
   private const val TAG = "YouTubeVideoCanvasProvider"
   /** An album track on YouTube Music: its video is the still cover. */
   private const val STATIC_ART_TYPE = "MUSIC_VIDEO_TYPE_ATV"
+  private const val MIN_VIDEO_SCORE = 75
   private val cache = ConcurrentHashMap<String, CanvasArtwork>()
 
-  private suspend fun findOfficialVideoId(title: String, artist: String): String? {
-    val cleanTitle =
-      title
-        .replace(Regex("""\s*[\(\[].*?[\)\]]\s*"""), " ")
-        .replace(Regex("""\s*[-|/].*"""), " ")
-        .trim()
+  private suspend fun findOfficialVideoId(
+    title: String,
+    artist: String,
+    expectedDurationSec: Int? = null,
+  ): String? {
+    val cleanTitle = TrackMatcher.baseTitle(title).ifBlank { title.trim() }
     val cleanArtist =
       artist
+        .removeSuffix(" - Topic")
         .split(',', '&', 'x', 'X', '/', ';')
         .firstOrNull()
-        ?.replace(Regex("""\s*[\(\[].*?[\)\]]\s*"""), " ")
         ?.trim() ?: artist.trim()
-
-    val titleKeywords =
-      cleanTitle
-        .lowercase(Locale.ROOT)
-        .split(' ')
-        .map { it.trim().filter { c -> c.isLetterOrDigit() } }
-        .filter { it.length > 2 }
-
-    val artistKeywords =
-      cleanArtist
-        .lowercase(Locale.ROOT)
-        .split(' ')
-        .map { it.trim().filter { c -> c.isLetterOrDigit() } }
-        .filter { it.length > 2 }
-
-    val negativeKeywords =
-      listOf(
-        "mashup",
-        "mash up",
-        "mash-up",
-        "remix",
-        "dj",
-        "chillout",
-        "slowed",
-        "reverb",
-        "speed up",
-        "sped up",
-        "nightcore",
-        "bass boosted",
-        "lofi",
-        "lo-fi",
-        "8d audio",
-        "8d",
-        "status",
-        "short",
-        "shorts",
-        "tiktok",
-        "reels",
-        "cover",
-        "reaction",
-        "review",
-        "bts",
-        "behind the scenes",
-        "making of",
-        "teaser",
-        "trailer",
-        "promo",
-        "karaoke",
-        "instrumental",
-        "lyrics",
-        "lyric video",
-        "lyrics video",
-        "full audio",
-        "audio only",
-        "jukebox",
-        "live performance",
-        "concert",
-        "unplugged",
-        "acoustic",
-        "dance cover",
-        "choreography",
-        "fan edit",
-        "edit",
-        "whatsapp status",
-        "scene",
-        "scenes",
-        "dialogue",
-        "movie scene",
-        "episode",
-        // Uploads of the audio alone show one still picture: as a canvas, the cover zoomed and
-        // frozen.
-        "audio",
-        "visualizer",
-        "visualiser",
-        "visual",
-        "official art track",
-        "topic",
-        "static",
-        "testo",
-        "letra",
-        "paroles",
-      )
 
     val queries =
       listOf(
         "\"$cleanTitle\" $cleanArtist official music video",
         "\"$cleanTitle\" $cleanArtist official video",
         "$cleanTitle $cleanArtist official video",
-        "$cleanTitle $cleanArtist",
       )
 
     for (query in queries) {
@@ -124,73 +43,25 @@ object YouTubeVideoCanvasProvider {
         val result = YouTube.search(query, YouTube.SearchFilter.FILTER_VIDEO).getOrNull()
         val items = result?.items.orEmpty()
 
-        val scored = items.mapNotNull { item ->
-          val itemTitle = item.title.lowercase(Locale.ROOT)
-          val itemArtists =
-            (item as? SongItem)?.artists.orEmpty().map { it.name.lowercase(Locale.ROOT) }
+        val scored =
+          items.mapNotNull { item ->
+            val song = item as? SongItem
+            val channel = song?.artists?.joinToString(", ") { it.name }.orEmpty()
+            val durSec = song?.duration?.takeIf { it > 0 }
+            val baseScore =
+              TrackMatcher.scoreVideoCandidate(
+                candidateTitle = item.title,
+                candidateChannel = channel,
+                candidateDurationSec = durSec,
+                wantedTitle = title,
+                wantedArtist = artist,
+                expectedDurationSec = expectedDurationSec,
+              ) ?: return@mapNotNull null
 
-          // 1. MUST NOT contain negative keywords (unless song title explicitly has them)
-          val hasNegative = negativeKeywords.any { neg ->
-            itemTitle.contains(neg) && !cleanTitle.lowercase(Locale.ROOT).contains(neg)
+            val bonus = if (song?.isVideoSong == true) 25 else 0
+            val total = baseScore + bonus
+            if (total >= MIN_VIDEO_SCORE && item.id.isNotBlank()) item to total else null
           }
-          if (hasNegative) return@mapNotNull null
-
-          // 2. Strict Title Matching:
-          val lowerCleanTitle = cleanTitle.lowercase(Locale.ROOT)
-          val hasExactTitle = itemTitle.contains(lowerCleanTitle)
-          val matchedTitleKeywordsCount = titleKeywords.count { kw -> itemTitle.contains(kw) }
-
-          // All keywords must match if <= 2 keywords; at least 75% if more
-          val titleMatches =
-            when {
-              hasExactTitle -> true
-              titleKeywords.isEmpty() -> true
-              titleKeywords.size <= 2 -> matchedTitleKeywordsCount == titleKeywords.size
-              else -> matchedTitleKeywordsCount.toFloat() / titleKeywords.size >= 0.75f
-            }
-          if (!titleMatches) return@mapNotNull null
-
-          // 3. Artist Matching:
-          val matchesArtist =
-            artistKeywords.isEmpty() ||
-              artistKeywords.any { kw -> itemTitle.contains(kw) } ||
-              itemArtists.any { a -> artistKeywords.any { kw -> a.contains(kw) } }
-
-          var score = 0
-
-          if (hasExactTitle) {
-            score += 50
-          } else {
-            score += matchedTitleKeywordsCount * 15
-          }
-
-          if (matchesArtist) {
-            score += 40
-          }
-
-          // Bonus for official music video markers
-          if (
-            itemTitle.contains("official music video") ||
-              itemTitle.contains("official video") ||
-              itemTitle.contains("official mv")
-          ) {
-            score += 40
-          } else if (itemTitle.contains("music video") || itemTitle.contains("mv")) {
-            score += 20
-          }
-
-          // Bonus if SongItem is a verified YouTube Music video
-          if (item is SongItem && item.isVideoSong) {
-            score += 35
-          }
-
-          // Strict threshold: must score at least 80 to avoid false positives
-          if (score >= 80 && item.id.isNotBlank()) {
-            Pair(item, score)
-          } else {
-            null
-          }
-        }
 
         val best = scored.maxByOrNull { it.second }?.first
         if (best != null) {
@@ -218,7 +89,7 @@ object YouTubeVideoCanvasProvider {
     return withContext(Dispatchers.IO) {
       val officialVideoId =
         if (!title.isNullOrBlank()) {
-          findOfficialVideoId(title, artist.orEmpty())
+          findOfficialVideoId(title, artist.orEmpty(), durationSec?.takeIf { it > 0 }?.toInt())
         } else null
 
       val targetVideoId = officialVideoId ?: videoId

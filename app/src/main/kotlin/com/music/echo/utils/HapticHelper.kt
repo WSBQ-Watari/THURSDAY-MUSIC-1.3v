@@ -73,10 +73,10 @@ class HapticHelper(
 
     val (durationMs, baseAmplitude, feedbackConstant) =
       when (type) {
-        HapticType.CLICK -> Triple(12L, 110, HapticFeedbackConstants.KEYBOARD_TAP)
-        HapticType.LONG_PRESS -> Triple(35L, 200, HapticFeedbackConstants.LONG_PRESS)
-        HapticType.SCROLL_EDGE -> Triple(18L, 140, HapticFeedbackConstants.CONFIRM)
-        HapticType.SLIDER_TICK -> Triple(8L, 80, HapticFeedbackConstants.CLOCK_TICK)
+        HapticType.CLICK -> Triple(14L, 125, HapticFeedbackConstants.KEYBOARD_TAP)
+        HapticType.LONG_PRESS -> Triple(38L, 210, HapticFeedbackConstants.LONG_PRESS)
+        HapticType.SCROLL_EDGE -> Triple(20L, 155, HapticFeedbackConstants.CONFIRM)
+        HapticType.SLIDER_TICK -> Triple(10L, 95, HapticFeedbackConstants.CLOCK_TICK)
       }
 
     val scaledAmplitude = (baseAmplitude * intensity.scaleFactor).toInt().coerceIn(1, 255)
@@ -98,9 +98,9 @@ class HapticHelper(
 fun rememberHapticHelper(): HapticHelper {
   val context = LocalContext.current
   val view = LocalView.current
-  val (masterEnabled) = rememberPreference(EnableHapticsKey, defaultValue = false)
+  val (masterEnabled) = rememberPreference(EnableHapticsKey, defaultValue = true)
   val (intensityName) =
-    rememberPreference(HapticIntensityKey, defaultValue = HapticIntensity.MEDIUM.name)
+    rememberPreference(HapticIntensityKey, defaultValue = HapticIntensity.PRONOUNCED.name)
   val (clickEnabled) = rememberPreference(EnableClickHapticsKey, defaultValue = true)
   val (longPressEnabled) = rememberPreference(EnableLongPressHapticsKey, defaultValue = true)
   val (scrollEdgeEnabled) = rememberPreference(EnableScrollEdgeHapticsKey, defaultValue = true)

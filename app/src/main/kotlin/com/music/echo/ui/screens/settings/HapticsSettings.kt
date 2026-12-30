@@ -58,9 +58,11 @@ fun HapticsSettings(
   val scrollState = rememberScrollState()
 
   val (enableHaptics, onEnableHapticsChange) =
-    rememberPreference(echo.music.iad1tya.constants.EnableHapticsKey, defaultValue = false)
+    rememberPreference(echo.music.iad1tya.constants.EnableHapticsKey, defaultValue = true)
+  val (enableMusicHaptics, onEnableMusicHapticsChange) =
+    rememberPreference(echo.music.iad1tya.constants.EnableMusicHapticsKey, defaultValue = true)
   val (hapticIntensityName, onHapticIntensityChange) =
-    rememberPreference(HapticIntensityKey, defaultValue = HapticIntensity.MEDIUM.name)
+    rememberPreference(HapticIntensityKey, defaultValue = HapticIntensity.PRONOUNCED.name)
   val (enableClickHaptics, onEnableClickHapticsChange) =
     rememberPreference(EnableClickHapticsKey, defaultValue = true)
   val (enableLongPressHaptics, onEnableLongPressHapticsChange) =
@@ -89,6 +91,7 @@ fun HapticsSettings(
           HapticIntensity.LIGHT -> stringResource(R.string.haptic_intensity_light)
           HapticIntensity.MEDIUM -> stringResource(R.string.haptic_intensity_medium)
           HapticIntensity.STRONG -> stringResource(R.string.haptic_intensity_strong)
+          HapticIntensity.PRONOUNCED -> "Pronounced"
         }
       },
     )
@@ -149,12 +152,38 @@ fun HapticsSettings(
                       HapticIntensity.LIGHT -> stringResource(R.string.haptic_intensity_light)
                       HapticIntensity.MEDIUM -> stringResource(R.string.haptic_intensity_medium)
                       HapticIntensity.STRONG -> stringResource(R.string.haptic_intensity_strong)
+                      HapticIntensity.PRONOUNCED -> "Pronounced"
                     },
                   style = MaterialTheme.typography.bodyMedium,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               },
               onClick = { showHapticIntensityDialog = true },
+            )
+          } else null,
+          if (enableHaptics) {
+            Material3SettingsItem(
+              isHighlighted = (highlightKey == "Music Playback Haptics"),
+              icon = painterResource(R.drawable.music_note),
+              title = { Text("Music playback haptics") },
+              description = { Text("Subtle beat-synced pulses while listening (screen on)") },
+              trailingContent = {
+                Switch(
+                  checked = enableMusicHaptics,
+                  onCheckedChange = onEnableMusicHapticsChange,
+                  thumbContent = {
+                    Icon(
+                      painter =
+                        painterResource(
+                          id = if (enableMusicHaptics) R.drawable.check else R.drawable.close,
+                        ),
+                      contentDescription = null,
+                      modifier = Modifier.size(SwitchDefaults.IconSize),
+                    )
+                  },
+                )
+              },
+              onClick = { onEnableMusicHapticsChange(!enableMusicHaptics) },
             )
           } else null,
           if (enableHaptics) {

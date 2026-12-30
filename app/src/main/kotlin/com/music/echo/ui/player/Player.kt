@@ -315,7 +315,7 @@ fun BottomSheetPlayer(
   val playerConnection = LocalPlayerConnection.current ?: return
 
   val (useNewPlayerDesign, onUseNewPlayerDesignChange) =
-    rememberPreference(UseNewPlayerDesignKey, defaultValue = true)
+    rememberPreference(UseNewPlayerDesignKey, defaultValue = false)
   val (musicFlowEnabled) = rememberPreference(MusicFlowEnabledKey, defaultValue = true)
   val showCodecOnPlayer by
     rememberPreference(echo.music.iad1tya.constants.ShowCodecOnPlayerKey, false)
@@ -2374,7 +2374,61 @@ fun BottomSheetPlayer(
         }
       }
 
-      Spacer(Modifier.height(if (useNewPlayerDesign) 24.dp else 20.dp))
+      val currentSongLyrics by playerConnection.currentLyrics.collectAsState(initial = null)
+      val bestPartTargetMs =
+        remember(currentSongLyrics?.lyrics, duration, currentSong?.song?.lyricsOffset, isEpisode) {
+          if (isEpisode || duration <= 0L || duration == C.TIME_UNSET) null
+          else
+            echo.music.iad1tya.utils.BestPartHelper.bestPartJumpMs(
+              durationMs = duration,
+              rawLyrics = currentSongLyrics?.lyrics,
+              lyricsOffsetMs = (currentSong?.song?.lyricsOffset ?: 0).toLong(),
+            )
+        }
+      val showBestPartPill =
+        !isEpisode &&
+          !isListenTogetherGuest &&
+          bestPartTargetMs != null &&
+          (sliderPosition ?: effectivePosition) <
+            bestPartTargetMs - echo.music.iad1tya.utils.BestPartHelper.LEAVES_BEFORE_MS
+
+      AnimatedVisibility(
+        visible = showBestPartPill,
+        enter = fadeIn() + slideInVertically { it / 2 },
+        exit = fadeOut(),
+        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(999.dp),
+          color = textButtonColor.copy(alpha = 0.22f),
+          modifier =
+            Modifier.clip(RoundedCornerShape(999.dp)).clickable {
+              bestPartTargetMs?.let { target -> playerConnection.seekTo(target) }
+            },
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(
+              painter = painterResource(R.drawable.music_note),
+              contentDescription = null,
+              tint = textButtonColor,
+              modifier = Modifier.size(14.dp),
+            )
+            Text(
+              text = "Best part",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+              color = textButtonColor,
+              maxLines = 1,
+            )
+          }
+        }
+      }
+
+      Spacer(Modifier.height(if (useNewPlayerDesign) 20.dp else 16.dp))
 
       when (sliderStyle) {
         SliderStyle.DEFAULT -> {

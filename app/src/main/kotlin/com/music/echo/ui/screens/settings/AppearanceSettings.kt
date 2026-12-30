@@ -222,7 +222,7 @@ fun AppearanceSettings(
   }
 
   val (useNewPlayerDesign, onUseNewPlayerDesignChange) =
-    rememberPreference(UseNewPlayerDesignKey, defaultValue = true)
+    rememberPreference(UseNewPlayerDesignKey, defaultValue = false)
   val (showCodecOnPlayer, onShowCodecOnPlayerChange) =
     rememberPreference(echo.music.iad1tya.constants.ShowCodecOnPlayerKey, defaultValue = false)
   val (hidePlayerSlider, onHidePlayerSliderChange) =
@@ -232,7 +232,7 @@ fun AppearanceSettings(
   val (cropAlbumArt, onCropAlbumArtChange) =
     rememberPreference(CropAlbumArtKey, defaultValue = false)
   val (playerBackground, onPlayerBackgroundChange) =
-    rememberEnumPreference(PlayerBackgroundStyleKey, defaultValue = PlayerBackgroundStyle.GRADIENT)
+    rememberEnumPreference(PlayerBackgroundStyleKey, defaultValue = PlayerBackgroundStyle.APPLE_MUSIC)
   val (miniPlayerBackground, onMiniPlayerBackgroundChange) =
     rememberEnumPreference(
       MiniPlayerBackgroundStyleKey,
@@ -249,7 +249,7 @@ fun AppearanceSettings(
   val (lyricsScroll, onLyricsScrollChange) =
     rememberPreference(LyricsScrollKey, defaultValue = true)
   val (lyricsAnimationStyle, onLyricsAnimationStyleChange) =
-    rememberEnumPreference(LyricsAnimationStyleKey, defaultValue = LyricsAnimationStyle.echomusic_1)
+    rememberEnumPreference(LyricsAnimationStyleKey, defaultValue = LyricsAnimationStyle.APPLE_V2)
   val (lyricsGlowEffect, onLyricsGlowEffectChange) =
     rememberPreference(LyricsGlowEffectKey, defaultValue = false)
   val (appleMusicLyricsBlur, onAppleMusicLyricsBlurChange) =
@@ -273,7 +273,7 @@ fun AppearanceSettings(
   val (swipeSensitivity, onSwipeSensitivityChange) =
     rememberPreference(SwipeSensitivityKey, defaultValue = 0.73f)
   val (canvasThumbnailAnimation, onCanvasThumbnailAnimationChange) =
-    rememberPreference(CanvasThumbnailAnimationKey, defaultValue = false)
+    rememberPreference(CanvasThumbnailAnimationKey, defaultValue = true)
   val (rotatingThumbnail, onRotatingThumbnailChange) =
     rememberPreference(RotatingThumbnailKey, defaultValue = false)
   val (gridItemSize, onGridItemSizeChange) =

@@ -75,11 +75,11 @@ fun AiSettings(
   var translateLanguage by rememberPreference(TranslateLanguageKey, "en")
   var translateMode by rememberPreference(TranslateModeKey, "Literal")
   var autoTranslate by rememberPreference(AutoTranslateKey, false)
-  var aiRecommendations by rememberPreference(AiRecommendationsKey, false)
+  var aiRecommendations by rememberPreference(AiRecommendationsKey, true)
   var createFromTasteDaily by
-    rememberPreference(echo.music.iad1tya.constants.CreateFromTasteDailyKey, false)
+    rememberPreference(echo.music.iad1tya.constants.CreateFromTasteDailyKey, true)
   var weatherBackendEnabled by
-    rememberPreference(echo.music.iad1tya.constants.AiWeatherBackendEnabledKey, false)
+    rememberPreference(echo.music.iad1tya.constants.AiWeatherBackendEnabledKey, true)
   var weatherModeKey by
     rememberPreference(echo.music.iad1tya.constants.AiWeatherModeKey, "MANUAL")
   var manualPresetKey by

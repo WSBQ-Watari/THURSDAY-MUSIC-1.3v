@@ -212,13 +212,13 @@ fun Lyrics(
   val romanizeKyrgyzLyrics by rememberPreference(LyricsRomanizeKyrgyzKey, true)
   val romanizeMacedonianLyrics by rememberPreference(LyricsRomanizeMacedonianKey, true)
   val romanizeCyrillicByLine by rememberPreference(LyricsRomanizeCyrillicByLineKey, false)
-  val romanizeAsMain by rememberPreference(LyricsRomanizeAsMainKey, false)
+  val romanizeAsMain by rememberPreference(LyricsRomanizeAsMainKey, true)
   val romanizeChineseLyrics by rememberPreference(LyricsRomanizeChineseKey, true)
   val romanizeHindiLyrics by rememberPreference(LyricsRomanizeHindiKey, true)
   val romanizePunjabiLyrics by rememberPreference(LyricsRomanizePunjabiKey, true)
   val lyricsGlowEffect by rememberPreference(LyricsGlowEffectKey, false)
   val lyricsAnimationStyle by
-    rememberEnumPreference(LyricsAnimationStyleKey, LyricsAnimationStyle.echomusic_1)
+    rememberEnumPreference(LyricsAnimationStyleKey, LyricsAnimationStyle.APPLE_V2)
   val lyricsTextSize = 34f
   val lyricsLineSpacing = 1.21f
   val lyricsStandardBlur by rememberPreference(LyricsStandardBlurKey, false)
@@ -465,10 +465,8 @@ fun Lyrics(
 
       kotlinx.coroutines.delay(100)
 
-      val effectiveApiKey = if (aiProvider == "DeepL") deeplApiKey else openRouterApiKey
       if (
         autoTranslate &&
-          effectiveApiKey.isNotBlank() &&
           !LyricsTranslationHelper.hasTranslations(lyricsEntity) &&
           LyricsTranslationHelper.status.value !is
             LyricsTranslationHelper.TranslationStatus.Translating &&
@@ -481,8 +479,7 @@ fun Lyrics(
 
   LaunchedEffect(showLyrics, lines.size) {
     LyricsTranslationHelper.manualTrigger.collect {
-      val effectiveApiKey = if (aiProvider == "DeepL") deeplApiKey else openRouterApiKey
-      if (showLyrics && lines.isNotEmpty() && effectiveApiKey.isNotBlank()) {
+      if (showLyrics && lines.isNotEmpty()) {
         LyricsTranslationHelper.translateLyrics(
           lyrics = lines,
           targetLanguage = translateLanguage,
@@ -499,9 +496,6 @@ fun Lyrics(
           songId = currentSong?.id ?: "",
           database = database,
         )
-      } else if (effectiveApiKey.isBlank()) {
-        Toast.makeText(context, context.getString(R.string.ai_api_key_required), Toast.LENGTH_SHORT)
-          .show()
       }
     }
   }
@@ -915,9 +909,23 @@ fun Lyrics(
           }
         } else {
           val lyricsOffset = currentSong?.song?.lyricsOffset?.toLong() ?: 0L
+          // Detect verse breaks (>= 3.5s gap or blank line) so every verse adapts dynamically.
+          val verseInfo =
+            run {
+              var v = 0
+              lines.mapIndexed { idx, line ->
+                val prev = lines.getOrNull(idx - 1)
+                val isBreak =
+                  prev != null &&
+                    (prev.text.isBlank() || (line.time - prev.time) >= 3_500L)
+                if (isBreak && line.text.isNotBlank()) v++
+                v to (isBreak && line.text.isNotBlank())
+              }
+            }
 
           itemsIndexed(items = lines, key = { index, item -> "$index-${item.time}" }) { index, item
             ->
+            val (lineVerseIndex, startsNewVerse) = verseInfo.getOrElse(index) { 0 to false }
             val currentLineTime =
               if (displayedCurrentLineIndex >= 0 && displayedCurrentLineIndex < lines.size) {
                 lines[displayedCurrentLineIndex].time
@@ -968,6 +976,8 @@ fun Lyrics(
               lyricsTextSize = lyricsTextSize,
               lyricsLineSpacing = lyricsLineSpacing,
               animationStyle = lyricsAnimationStyle,
+              verseIndex = lineVerseIndex,
+              startsNewVerse = startsNewVerse,
               onClick = {
                 if (isSelectionModeActive) {
                   if (isSelected) {

@@ -37,6 +37,9 @@ import kotlinx.coroutines.withContext
 enum class SongShareTemplate {
   SPOTIFY_TILE,
   EDITORIAL_POSTER,
+  GLASS,
+  POLAROID,
+  VINYL,
   MINIMAL_TAG,
 }
 
@@ -610,6 +613,16 @@ object ComposeToImage {
     return FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", imageFile)
   }
 
+  /** Caches a JPEG share image so Snapchat accepts it directly into the Snap camera composer. */
+  fun cacheBitmapJpegUri(context: Context, bitmap: Bitmap, fileName: String): Uri {
+    val cachePath = File(context.cacheDir, "images").apply { mkdirs() }
+    val imageFile = File(cachePath, "$fileName.jpg")
+    FileOutputStream(imageFile).use { outputStream ->
+      bitmap.compress(Bitmap.CompressFormat.JPEG, 94, outputStream)
+    }
+    return FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", imageFile)
+  }
+
   suspend fun createSongShareCardImage(
     context: Context,
     coverArtUrl: String?,
@@ -628,6 +641,8 @@ object ComposeToImage {
     showProgressBar: Boolean = true,
     showBranding: Boolean = true,
     customNote: String = "",
+    lyricSnippet: String = "",
+    cornerRadiusDp: Float = 22f,
   ): Bitmap =
     withContext(Dispatchers.Default) {
       val width = aspectRatio.width
@@ -692,59 +707,91 @@ object ComposeToImage {
         when (template) {
           SongShareTemplate.SPOTIFY_TILE ->
             if (isLightBg) 0xEBFFFFFF.toInt() else 0xD9121216.toInt()
+          SongShareTemplate.GLASS ->
+            if (isLightBg) 0x66FFFFFF.toInt() else 0x4DFFFFFF.toInt()
+          SongShareTemplate.POLAROID ->
+            if (isLightBg) 0xFFFBF8F1.toInt() else 0xFFFAF7F0.toInt()
+          SongShareTemplate.VINYL ->
+            if (isLightBg) 0xD9FFFFFF.toInt() else 0xC8101014.toInt()
           SongShareTemplate.EDITORIAL_POSTER -> 0x00000000
           SongShareTemplate.MINIMAL_TAG ->
             if (isLightBg) 0xFFF7F4EC.toInt() else 0xFF141418.toInt()
         }
       val cardMainText =
         when (template) {
+          SongShareTemplate.POLAROID -> 0xFF141416.toInt()
           SongShareTemplate.SPOTIFY_TILE,
           SongShareTemplate.MINIMAL_TAG -> if (isLightBg) 0xFF111114.toInt() else 0xFFFFFFFF.toInt()
+          SongShareTemplate.GLASS,
+          SongShareTemplate.VINYL -> 0xFFFFFFFF.toInt()
           SongShareTemplate.EDITORIAL_POSTER -> textColor
         }
       val cardSubText =
         when (template) {
+          SongShareTemplate.POLAROID -> 0xB3141416.toInt()
           SongShareTemplate.SPOTIFY_TILE,
           SongShareTemplate.MINIMAL_TAG -> if (isLightBg) 0xB3111114.toInt() else 0xB3FFFFFF.toInt()
+          SongShareTemplate.GLASS,
+          SongShareTemplate.VINYL -> 0xCCFFFFFF.toInt()
           SongShareTemplate.EDITORIAL_POSTER -> secondaryTextColor
         }
 
-      val outerMargin = if (template == SongShareTemplate.SPOTIFY_TILE) 28f * scale else 26f * scale
-      val innerPad = 20f * scale
+      val outerMargin =
+        when (template) {
+          SongShareTemplate.SPOTIFY_TILE,
+          SongShareTemplate.GLASS -> 28f * scale
+          SongShareTemplate.POLAROID -> 30f * scale
+          else -> 24f * scale
+        }
+      val innerPad = if (template == SongShareTemplate.POLAROID) 18f * scale else 20f * scale
+      val cardRadius = cornerRadiusDp * scale
 
       val cardRect =
-        if (template == SongShareTemplate.SPOTIFY_TILE) {
-          val cardH =
-            if (aspectRatio == SongShareAspectRatio.STORY) height * 0.56f
-            else if (aspectRatio == SongShareAspectRatio.PORTRAIT) height * 0.72f
-            else height * 0.82f
-          val top = (height - cardH) / 2f
-          RectF(outerMargin, top, width - outerMargin, top + cardH)
-        } else {
-          RectF(outerMargin, outerMargin, width - outerMargin, height - outerMargin)
+        when (template) {
+          SongShareTemplate.SPOTIFY_TILE,
+          SongShareTemplate.GLASS -> {
+            val cardH =
+              when (aspectRatio) {
+                SongShareAspectRatio.STORY -> if (lyricSnippet.isNotBlank()) height * 0.62f else height * 0.56f
+                SongShareAspectRatio.PORTRAIT -> if (lyricSnippet.isNotBlank()) height * 0.78f else height * 0.72f
+                SongShareAspectRatio.SQUARE -> height * 0.84f
+              }
+            val top = (height - cardH) / 2f
+            RectF(outerMargin, top, width - outerMargin, top + cardH)
+          }
+          SongShareTemplate.POLAROID -> {
+            val cardH =
+              when (aspectRatio) {
+                SongShareAspectRatio.STORY -> height * 0.62f
+                SongShareAspectRatio.PORTRAIT -> height * 0.78f
+                SongShareAspectRatio.SQUARE -> height * 0.84f
+              }
+            val top = (height - cardH) / 2f
+            RectF(outerMargin, top, width - outerMargin, top + cardH)
+          }
+          else -> RectF(outerMargin, outerMargin, width - outerMargin, height - outerMargin)
         }
 
       if (cardSurfaceColor != 0) {
         val surfacePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardSurfaceColor }
-        val r = 24f * scale
-        canvas.drawRoundRect(cardRect, r, r, surfacePaint)
+        canvas.drawRoundRect(cardRect, cardRadius, cardRadius, surfacePaint)
         val strokePaint =
           Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = cardMainText
-            alpha = 32
+            color = if (template == SongShareTemplate.GLASS) 0xFFFFFFFF.toInt() else cardMainText
+            alpha = if (template == SongShareTemplate.GLASS) 95 else 34
             style = Paint.Style.STROKE
-            strokeWidth = 1.2f * scale
+            strokeWidth = (if (template == SongShareTemplate.GLASS) 1.8f else 1.2f) * scale
           }
-        canvas.drawRoundRect(cardRect, r, r, strokePaint)
+        canvas.drawRoundRect(cardRect, cardRadius, cardRadius, strokePaint)
       } else {
         val strokePaint =
           Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = cardMainText
-            alpha = 40
+            alpha = 45
             style = Paint.Style.STROKE
             strokeWidth = 1.2f * scale
           }
-        canvas.drawRoundRect(cardRect, 22f * scale, 22f * scale, strokePaint)
+        canvas.drawRoundRect(cardRect, cardRadius, cardRadius, strokePaint)
       }
 
       val contentLeft = cardRect.left + innerPad
@@ -752,83 +799,210 @@ object ComposeToImage {
       val contentW = contentRight - contentLeft
       var cursorY = cardRect.top + innerPad
 
-      if (showCoverArt) {
-        val artAvailH = (cardRect.height() * 0.52f).coerceAtMost(contentW)
-        val artSize = artAvailH
-        val artLeft = contentLeft + (contentW - artSize) / 2f
-        val artRect = RectF(artLeft, cursorY, artLeft + artSize, cursorY + artSize)
-        val artRadius = if (template == SongShareTemplate.MINIMAL_TAG) 14f * scale else 16f * scale
-        val clipPath =
-          Path().apply { addRoundRect(artRect, artRadius, artRadius, Path.Direction.CW) }
+      if (lyricSnippet.isNotBlank()) {
+        // Lyrics Tile Mode: quote mark + bold wrapped lyric snippet + compact track footer
+        val quotePaint =
+          TextPaint().apply {
+            color = cardMainText
+            alpha = 90
+            textSize = 54f * scale
+            typeface = Typeface.SERIF
+            isAntiAlias = true
+          }
+        canvas.drawText("\u201C", contentLeft - 2f * scale, cursorY + 34f * scale, quotePaint)
+        cursorY += 46f * scale
+
+        val lyricLen = lyricSnippet.trim().length
+        val lyricTextSize =
+          when {
+            lyricLen < 45 -> 28f * scale
+            lyricLen < 100 -> 23f * scale
+            lyricLen < 180 -> 19f * scale
+            else -> 16f * scale
+          }
+        val lyricPaint =
+          TextPaint().apply {
+            color = cardMainText
+            textSize = lyricTextSize
+            typeface = Typeface.DEFAULT_BOLD
+            isAntiAlias = true
+          }
+        val lyricLayout =
+          StaticLayout.Builder.obtain(
+              lyricSnippet.trim(),
+              0,
+              lyricSnippet.trim().length,
+              lyricPaint,
+              contentW.toInt().coerceAtLeast(10),
+            )
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(6f * scale, 1.15f)
+            .setMaxLines(10)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .build()
+        val maxLyricsBottom = cardRect.bottom - innerPad - (if (showBranding) 96f else 74f) * scale
+        val availableH = (maxLyricsBottom - cursorY).coerceAtLeast(40f)
+        val drawY = cursorY + ((availableH - lyricLayout.height) / 2f).coerceAtLeast(0f)
         canvas.save()
-        canvas.clipPath(clipPath)
-        if (coverArtBitmap != null) {
-          canvas.drawBitmap(coverArtBitmap, null, artRect, null)
-        } else {
-          val fallbackPaint = Paint().apply { color = secondaryColor }
-          canvas.drawRect(artRect, fallbackPaint)
-        }
+        canvas.translate(contentLeft, drawY)
+        lyricLayout.draw(canvas)
         canvas.restore()
-        cursorY = artRect.bottom + 18f * scale
+
+        val footerY = cardRect.bottom - innerPad - (if (showBranding) 76f else 48f) * scale
+        val thumbSize = 44f * scale
+        if (showCoverArt) {
+          val thumbRect = RectF(contentLeft, footerY, contentLeft + thumbSize, footerY + thumbSize)
+          val clipPath = Path().apply { addRoundRect(thumbRect, 10f * scale, 10f * scale, Path.Direction.CW) }
+          canvas.save()
+          canvas.clipPath(clipPath)
+          if (coverArtBitmap != null) {
+            canvas.drawBitmap(coverArtBitmap, null, thumbRect, null)
+          } else {
+            canvas.drawRect(thumbRect, Paint().apply { color = secondaryColor })
+          }
+          canvas.restore()
+        }
+        val textLeft = if (showCoverArt) contentLeft + thumbSize + 12f * scale else contentLeft
+        val textW = (contentRight - textLeft).toInt().coerceAtLeast(10)
+        val tPaint =
+          TextPaint().apply {
+            color = cardMainText
+            textSize = 14.5f * scale
+            typeface = Typeface.DEFAULT_BOLD
+            isAntiAlias = true
+          }
+        val tLayout =
+          StaticLayout.Builder.obtain(songTitle.ifBlank { "Untitled Track" }, 0, songTitle.ifBlank { "Untitled Track" }.length, tPaint, textW)
+            .setMaxLines(1)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .build()
+        canvas.save()
+        canvas.translate(textLeft, footerY + 4f * scale)
+        tLayout.draw(canvas)
+        canvas.restore()
+        val aText = artistName.ifBlank { "Thursday Music" }
+        val aPaint =
+          TextPaint().apply {
+            color = cardSubText
+            textSize = 12f * scale
+            isAntiAlias = true
+          }
+        val aLayout =
+          StaticLayout.Builder.obtain(aText, 0, aText.length, aPaint, textW)
+            .setMaxLines(1)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .build()
+        canvas.save()
+        canvas.translate(textLeft, footerY + 24f * scale)
+        aLayout.draw(canvas)
+        canvas.restore()
+        cursorY = footerY + thumbSize + 10f * scale
       } else {
-        cursorY += 16f * scale
+        if (showCoverArt) {
+          val artSize =
+            if (template == SongShareTemplate.VINYL) (cardRect.height() * 0.44f).coerceAtMost(contentW * 0.70f)
+            else (cardRect.height() * 0.52f).coerceAtMost(contentW)
+          val artLeft =
+            if (template == SongShareTemplate.VINYL) contentLeft + (contentW - artSize * 1.30f) / 2f
+            else contentLeft + (contentW - artSize) / 2f
+          val artRect = RectF(artLeft, cursorY, artLeft + artSize, cursorY + artSize)
+
+          if (template == SongShareTemplate.VINYL) {
+            val discRadius = artSize * 0.47f
+            val discCx = artRect.right + artSize * 0.02f
+            val discCy = artRect.centerY()
+            canvas.drawCircle(discCx, discCy, discRadius, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF141418.toInt() })
+            val groovePaint =
+              Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x33FFFFFF
+                style = Paint.Style.STROKE
+                strokeWidth = 1f * scale
+              }
+            for (g in 1..4) {
+              canvas.drawCircle(discCx, discCy, discRadius * (0.48f + g * 0.11f), groovePaint)
+            }
+            canvas.drawCircle(discCx, discCy, discRadius * 0.30f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primaryColor })
+            canvas.drawCircle(discCx, discCy, discRadius * 0.07f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF141418.toInt() })
+          }
+
+          val artRadius =
+            when (template) {
+              SongShareTemplate.MINIMAL_TAG,
+              SongShareTemplate.POLAROID -> 6f * scale
+              else -> (cornerRadiusDp * 0.65f).coerceIn(6f, 22f) * scale
+            }
+          val clipPath =
+            Path().apply { addRoundRect(artRect, artRadius, artRadius, Path.Direction.CW) }
+          canvas.save()
+          canvas.clipPath(clipPath)
+          if (coverArtBitmap != null) {
+            canvas.drawBitmap(coverArtBitmap, null, artRect, null)
+          } else {
+            val fallbackPaint = Paint().apply { color = secondaryColor }
+            canvas.drawRect(artRect, fallbackPaint)
+          }
+          canvas.restore()
+          cursorY = artRect.bottom + 18f * scale
+        } else {
+          cursorY += 16f * scale
+        }
+
+        val titlePaint =
+          TextPaint().apply {
+            color = cardMainText
+            textSize = 21f * scale
+            typeface = Typeface.DEFAULT_BOLD
+            isAntiAlias = true
+          }
+        val titleLayout =
+          StaticLayout.Builder.obtain(
+              songTitle.ifBlank { "Untitled Track" },
+              0,
+              songTitle.ifBlank { "Untitled Track" }.length,
+              titlePaint,
+              contentW.toInt().coerceAtLeast(10),
+            )
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setMaxLines(2)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .build()
+        canvas.save()
+        canvas.translate(contentLeft, cursorY)
+        titleLayout.draw(canvas)
+        canvas.restore()
+        cursorY += titleLayout.height + 6f * scale
+
+        val artistText =
+          listOfNotNull(
+              artistName.takeIf { it.isNotBlank() },
+              albumName?.takeIf { it.isNotBlank() },
+            )
+            .joinToString(" · ")
+            .ifBlank { "Thursday Music" }
+        val artistPaint =
+          TextPaint().apply {
+            color = cardSubText
+            textSize = 14f * scale
+            isAntiAlias = true
+          }
+        val artistLayout =
+          StaticLayout.Builder.obtain(
+              artistText,
+              0,
+              artistText.length,
+              artistPaint,
+              contentW.toInt().coerceAtLeast(10),
+            )
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setMaxLines(1)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .build()
+        canvas.save()
+        canvas.translate(contentLeft, cursorY)
+        artistLayout.draw(canvas)
+        canvas.restore()
+        cursorY += artistLayout.height + 12f * scale
       }
-
-      val titlePaint =
-        TextPaint().apply {
-          color = cardMainText
-          textSize = 21f * scale
-          typeface = Typeface.DEFAULT_BOLD
-          isAntiAlias = true
-        }
-      val titleLayout =
-        StaticLayout.Builder.obtain(
-            songTitle.ifBlank { "Untitled Track" },
-            0,
-            songTitle.ifBlank { "Untitled Track" }.length,
-            titlePaint,
-            contentW.toInt().coerceAtLeast(10),
-          )
-          .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-          .setMaxLines(2)
-          .setEllipsize(android.text.TextUtils.TruncateAt.END)
-          .build()
-      canvas.save()
-      canvas.translate(contentLeft, cursorY)
-      titleLayout.draw(canvas)
-      canvas.restore()
-      cursorY += titleLayout.height + 6f * scale
-
-      val artistText =
-        listOfNotNull(
-            artistName.takeIf { it.isNotBlank() },
-            albumName?.takeIf { it.isNotBlank() },
-          )
-          .joinToString(" · ")
-          .ifBlank { "Thursday Music" }
-      val artistPaint =
-        TextPaint().apply {
-          color = cardSubText
-          textSize = 14f * scale
-          isAntiAlias = true
-        }
-      val artistLayout =
-        StaticLayout.Builder.obtain(
-            artistText,
-            0,
-            artistText.length,
-            artistPaint,
-            contentW.toInt().coerceAtLeast(10),
-          )
-          .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-          .setMaxLines(1)
-          .setEllipsize(android.text.TextUtils.TruncateAt.END)
-          .build()
-      canvas.save()
-      canvas.translate(contentLeft, cursorY)
-      artistLayout.draw(canvas)
-      canvas.restore()
-      cursorY += artistLayout.height + 12f * scale
 
       if (customNote.isNotBlank()) {
         val notePaint =

@@ -65,7 +65,7 @@ fun echomusicLyricsLine(
   expressiveAccent: Color,
   modifier: Modifier = Modifier,
 ) {
-  val (romanizeAsMain) = rememberPreference(LyricsRomanizeAsMainKey, false)
+  val (romanizeAsMain) = rememberPreference(LyricsRomanizeAsMainKey, true)
   val romanizedTextState by entry.romanizedTextFlow.collectAsState()
 
   val duration =

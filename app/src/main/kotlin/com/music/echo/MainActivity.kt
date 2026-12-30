@@ -540,6 +540,12 @@ class MainActivity : ComponentActivity() {
     var availableUpdateDescription by remember {
       androidx.compose.runtime.mutableStateOf<String?>(null)
     }
+    var availableUpdateApkUrl by remember {
+      androidx.compose.runtime.mutableStateOf<String?>(null)
+    }
+    var availableUpdateSize by remember {
+      androidx.compose.runtime.mutableStateOf("")
+    }
     var whatsNewInfo by remember {
       androidx.compose.runtime.mutableStateOf<echo.music.iad1tya.echomusic.updater.WhatsNewInfo?>(
         null,
@@ -579,7 +585,7 @@ class MainActivity : ComponentActivity() {
         delay(2000L)
         checkForUpdate(
           context = context,
-          onSuccess = { latestVersion, isAvailable, changelog, _, _, description, _, _ ->
+          onSuccess = { latestVersion, isAvailable, changelog, size, _, description, _, apkUrl ->
             val currentVersion = BuildConfig.VERSION_NAME
             Log.d(
               "UpdateCheck",
@@ -591,6 +597,8 @@ class MainActivity : ComponentActivity() {
               availableUpdateVersion = latestVersion
               availableUpdateChangelog = changelog
               availableUpdateDescription = description
+              availableUpdateSize = size
+              availableUpdateApkUrl = apkUrl
               showUpdateDialog = true
             }
 
@@ -770,6 +778,8 @@ class MainActivity : ComponentActivity() {
           version = availableUpdateVersion,
           changelog = availableUpdateChangelog,
           description = availableUpdateDescription,
+          apkUrl = availableUpdateApkUrl,
+          fileSize = availableUpdateSize,
           onDismiss = { showUpdateDialog = false },
         )
       } else {
@@ -930,7 +940,7 @@ class MainActivity : ComponentActivity() {
             label = "navBarHeight",
           )
 
-        val (useFloatingNavBar) = rememberPreference(UseFloatingNavBarKey, defaultValue = false)
+        val (useFloatingNavBar) = rememberPreference(UseFloatingNavBarKey, defaultValue = true)
         val (collapseNavBarOnScroll) =
           rememberPreference(CollapseNavBarOnScrollKey, defaultValue = true)
         val floatingNavBarScrollConnection =
@@ -1210,14 +1220,14 @@ class MainActivity : ComponentActivity() {
         val baseBg = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer
 
         val (liquidGlassGlobalEnabled) =
-          rememberPreference(LiquidGlassGlobalEnabledKey, defaultValue = false)
-        val (liquidGlassVibrancy) = rememberPreference(LiquidGlassVibrancyKey, defaultValue = 1f)
+          rememberPreference(LiquidGlassGlobalEnabledKey, defaultValue = true)
+        val (liquidGlassVibrancy) = rememberPreference(LiquidGlassVibrancyKey, defaultValue = 1.35f)
         val (liquidGlassBlurRadius) =
-          rememberPreference(LiquidGlassBlurRadiusKey, defaultValue = 8f)
+          rememberPreference(LiquidGlassBlurRadiusKey, defaultValue = 20f)
         val (liquidGlassLensHeight) =
-          rememberPreference(LiquidGlassLensHeightKey, defaultValue = 0.5f)
+          rememberPreference(LiquidGlassLensHeightKey, defaultValue = 0.55f)
         val (liquidGlassLensAmount) =
-          rememberPreference(LiquidGlassLensAmountKey, defaultValue = 0.5f)
+          rememberPreference(LiquidGlassLensAmountKey, defaultValue = 0.50f)
         val (liquidGlassChromaticAberration) =
           rememberPreference(LiquidGlassChromaticAberrationKey, defaultValue = true)
         val (liquidGlassDepthEffect) =
@@ -1225,7 +1235,7 @@ class MainActivity : ComponentActivity() {
         val (liquidGlassSurfaceTintColorInt) =
           rememberPreference(LiquidGlassSurfaceTintColorKey, defaultValue = 0)
         val (liquidGlassSurfaceOpacity) =
-          rememberPreference(LiquidGlassSurfaceOpacityKey, defaultValue = 0.4f)
+          rememberPreference(LiquidGlassSurfaceOpacityKey, defaultValue = 0.28f)
         val (liquidGlassTextColorInt) =
           rememberPreference(LiquidGlassTextColorKey, defaultValue = 0)
         val (liquidGlassPlayerEnabled) =

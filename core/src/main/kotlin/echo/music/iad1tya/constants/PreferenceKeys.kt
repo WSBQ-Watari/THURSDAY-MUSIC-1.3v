@@ -23,6 +23,7 @@ val AppIconTypeKey = stringPreferencesKey("app_icon_type")
 
 val EnableHighRefreshRateKey = booleanPreferencesKey("enableHighRefreshRate")
 val EnableHapticsKey = booleanPreferencesKey("enableHaptics")
+val EnableMusicHapticsKey = booleanPreferencesKey("enable_music_haptics")
 val HapticIntensityKey = stringPreferencesKey("haptic_intensity")
 val EnableClickHapticsKey = booleanPreferencesKey("enable_click_haptics")
 val EnableLongPressHapticsKey = booleanPreferencesKey("enable_long_press_haptics")
@@ -32,11 +33,12 @@ val EnableSliderHapticsKey = booleanPreferencesKey("enable_slider_haptics")
 enum class HapticIntensity(val label: String, val scaleFactor: Float) {
   LIGHT("Light", 0.4f),
   MEDIUM("Medium", 0.75f),
-  STRONG("Strong", 1.0f);
+  STRONG("Strong", 1.0f),
+  PRONOUNCED("Pronounced", 1.25f);
 
   companion object {
     fun fromName(name: String?): HapticIntensity =
-      entries.find { it.name.equals(name, ignoreCase = true) } ?: MEDIUM
+      entries.find { it.name.equals(name, ignoreCase = true) } ?: PRONOUNCED
   }
 }
 
@@ -161,14 +163,15 @@ val DownloadWithMetadataKey = booleanPreferencesKey("downloadWithMetadata")
 val AudioOffload = booleanPreferencesKey("enableOffload")
 
 val SpatialAudioKey = booleanPreferencesKey("spatialAudio")
+val DolbyAtmosEnabledKey = booleanPreferencesKey("dolby_atmos_enabled")
 
 val AudioLoudnessPresetKey = stringPreferencesKey("audioLoudnessPreset")
 
 enum class AudioLoudnessPreset(val gainOffsetMb: Int) {
   QUIET(-600),
   NORMAL(0),
-  LOUD(300),
-  AGGRESSIVE(700),
+  LOUD(450),
+  AGGRESSIVE(900),
 }
 
 enum class PlaybackEngine {
@@ -337,6 +340,7 @@ val PlaylistViewTypeKey = stringPreferencesKey("playlistViewType")
 val PlaylistEditLockKey = booleanPreferencesKey("playlistEditLock")
 val QuickPicksKey = stringPreferencesKey("discover")
 val PreferredLyricsProviderKey = stringPreferencesKey("lyricsProvider")
+val PreferredLyricsSourceKey = stringPreferencesKey("preferred_lyrics_source")
 val LyricsProviderOrderKey = stringPreferencesKey("lyricsProviderOrder")
 val QueueEditLockKey = booleanPreferencesKey("queueEditLockV2")
 val RandomizeHomeOrderKey = booleanPreferencesKey("randomizeHomeOrder")

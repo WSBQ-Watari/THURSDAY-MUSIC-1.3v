@@ -1,6 +1,8 @@
 package echo.music.iad1tya.lyrics
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricsProviderOrderTest {
@@ -15,39 +17,19 @@ class LyricsProviderOrderTest {
   @Test
   fun orderedProviderNamesPartialOrderKeepsSavedNamesThenAppendsMissing() {
     val order = LyricsProviderRegistry.orderedProviderNames("Kugou,LrcLib")
-    assertEquals(
-      listOf(
-        "Kugou",
-        "LrcLib",
-        "YouLyPlus",
-        "Paxsenix",
-        "Unison",
-        "BetterLyrics",
-        "SimpMusic",
-        "YouTubeSubtitle",
-        "YouTubeMusic",
-      ),
-      order,
-    )
+    val expected =
+      listOf("Kugou", "LrcLib") +
+        LyricsProviderRegistry.getDefaultProviderOrder().filter { it !in setOf("Kugou", "LrcLib") }
+    assertEquals(expected, order)
   }
 
   @Test
   fun orderedProviderNamesDropsUnknownAndDuplicateNames() {
     val order = LyricsProviderRegistry.orderedProviderNames("LrcLib, Bogus,LrcLib")
-    assertEquals(
-      listOf(
-        "LrcLib",
-        "YouLyPlus",
-        "Paxsenix",
-        "Unison",
-        "BetterLyrics",
-        "SimpMusic",
-        "Kugou",
-        "YouTubeSubtitle",
-        "YouTubeMusic",
-      ),
-      order,
-    )
+    val expected =
+      listOf("LrcLib") +
+        LyricsProviderRegistry.getDefaultProviderOrder().filter { it != "LrcLib" }
+    assertEquals(expected, order)
   }
 
   @Test
@@ -61,7 +43,21 @@ class LyricsProviderOrderTest {
   }
 
   @Test
-  fun chooseProviderPrefersEarlierUnsyncedOverLaterSynced() {
+  fun chooseProviderPrefersWordSyncOverSyncedAndUnsynced() {
+    val choice =
+      LyricsProviderRegistry.chooseProvider(
+        listOf("Kugou", "LrcLib", "BiniLyrics"),
+        mapOf(
+          "Kugou" to ProviderOutcome.UNSYNCED,
+          "LrcLib" to ProviderOutcome.SYNCED,
+          "BiniLyrics" to ProviderOutcome.WORD_SYNC,
+        ),
+      )
+    assertEquals(ProviderChoice.Selected("BiniLyrics"), choice)
+  }
+
+  @Test
+  fun chooseProviderPrefersSyncedOverEarlierUnsyncedWhenSettled() {
     val choice =
       LyricsProviderRegistry.chooseProvider(
         listOf("Kugou", "LrcLib"),
@@ -70,20 +66,20 @@ class LyricsProviderOrderTest {
           "LrcLib" to ProviderOutcome.SYNCED,
         ),
       )
-    assertEquals(ProviderChoice.Selected("Kugou"), choice)
+    assertEquals(ProviderChoice.Selected("LrcLib"), choice)
   }
 
   @Test
-  fun chooseProviderSelectsNextProviderOnlyAfterEarlierFailures() {
+  fun chooseProviderFallsBackToUnsyncedOnlyWhenNothingSyncedExists() {
     val choice =
       LyricsProviderRegistry.chooseProvider(
         listOf("Kugou", "LrcLib"),
         mapOf(
-          "Kugou" to ProviderOutcome.FAILED,
-          "LrcLib" to ProviderOutcome.SYNCED,
+          "Kugou" to ProviderOutcome.UNSYNCED,
+          "LrcLib" to ProviderOutcome.FAILED,
         ),
       )
-    assertEquals(ProviderChoice.Selected("LrcLib"), choice)
+    assertEquals(ProviderChoice.Selected("Kugou"), choice)
   }
 
   @Test
@@ -97,5 +93,20 @@ class LyricsProviderOrderTest {
         ),
       )
     assertEquals(ProviderChoice.None, choice)
+  }
+
+  @Test
+  fun lrcOffsetAndDurationPlausibilityWork() {
+    val shifted =
+      """
+      [offset:500]
+      [00:10.00]Line one
+      [00:20.00]Line two
+      [00:30.00]Line three
+      """.trimIndent()
+    val parsed = LyricsTimingUtils.parseLrc(shifted)
+    assertEquals(9500L, parsed.first().timeMs)
+    assertTrue(LyricsTimingUtils.plausibleDuration(parsed, 35))
+    assertFalse(LyricsTimingUtils.plausibleDuration(parsed, 220))
   }
 }

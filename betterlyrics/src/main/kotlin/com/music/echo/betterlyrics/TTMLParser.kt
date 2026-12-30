@@ -52,9 +52,16 @@ object TTMLParser {
     try {
       val factory = DocumentBuilderFactory.newInstance()
       factory.isNamespaceAware = true
+      runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+      runCatching { factory.setFeature("http://xml.org/sax/features/external-general-entities", false) }
+      runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+      runCatching { factory.setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+      runCatching { factory.isExpandEntityReferences = false }
       val builder = factory.newDocumentBuilder()
       val doc = builder.parse(ttml.byteInputStream())
 
+      // Apple TTML exports carry <head><metadata><audio lyricOffset="…"/> shifting every stamp.
+      val offsetSec = readLyricOffsetSeconds(doc)
       val pElements = doc.getElementsByTagName("p")
 
       for (i in 0 until pElements.length) {
@@ -63,7 +70,7 @@ object TTMLParser {
         val begin = pElement.getAttribute("begin")
         if (begin.isNullOrEmpty()) continue
 
-        val startTime = parseTime(begin)
+        val startTime = (parseTime(begin) + offsetSec).coerceAtLeast(0.0)
         val spanInfos = mutableListOf<SpanInfo>()
         val backgroundLines = mutableListOf<ParsedLine>()
 
@@ -85,7 +92,7 @@ object TTMLParser {
                 when (role) {
                   "x-bg" -> {
                     // Parse background vocal line
-                    val bgLine = parseBackgroundSpan(span, startTime)
+                    val bgLine = parseBackgroundSpan(span, startTime, offsetSec)
                     if (bgLine != null) {
                       backgroundLines.add(bgLine)
                     }
@@ -109,8 +116,8 @@ object TTMLParser {
                       spanInfos.add(
                         SpanInfo(
                           text = wordText,
-                          startTime = parseTime(wordBegin),
-                          endTime = parseTime(wordEnd),
+                          startTime = (parseTime(wordBegin) + offsetSec).coerceAtLeast(0.0),
+                          endTime = (parseTime(wordEnd) + offsetSec).coerceAtLeast(0.0),
                           hasTrailingSpace = hasTrailingSpace,
                         ),
                       )
@@ -154,10 +161,34 @@ object TTMLParser {
     return lines
   }
 
-  private fun parseBackgroundSpan(span: Element, parentStartTime: Double): ParsedLine? {
+  private fun readLyricOffsetSeconds(document: org.w3c.dom.Document): Double {
+    return runCatching {
+      val nodes = document.getElementsByTagName("*")
+      for (i in 0 until nodes.length) {
+        val el = nodes.item(i) as? Element ?: continue
+        if (el.tagName.substringAfter(':').lowercase() != "audio") continue
+        val attrs = el.attributes ?: continue
+        for (j in 0 until attrs.length) {
+          val attr = attrs.item(j) ?: continue
+          if (attr.nodeName.substringAfter(':') == "lyricOffset") {
+            val seconds = attr.nodeValue?.toDoubleOrNull()
+            if (seconds != null && seconds.isFinite()) return seconds
+          }
+        }
+      }
+      0.0
+    }.getOrDefault(0.0)
+  }
+
+  private fun parseBackgroundSpan(
+    span: Element,
+    parentStartTime: Double,
+    offsetSec: Double = 0.0,
+  ): ParsedLine? {
     val bgBegin = span.getAttribute("begin")
-    val bgEnd = span.getAttribute("end")
-    val bgStartTime = if (bgBegin.isNotEmpty()) parseTime(bgBegin) else parentStartTime
+    val bgStartTime =
+      if (bgBegin.isNotEmpty()) (parseTime(bgBegin) + offsetSec).coerceAtLeast(0.0)
+      else parentStartTime
 
     val spanInfos = mutableListOf<SpanInfo>()
     val childNodes = span.childNodes
@@ -185,8 +216,8 @@ object TTMLParser {
             spanInfos.add(
               SpanInfo(
                 text = wordText,
-                startTime = parseTime(wordBegin),
-                endTime = parseTime(wordEnd),
+                startTime = (parseTime(wordBegin) + offsetSec).coerceAtLeast(0.0),
+                endTime = (parseTime(wordEnd) + offsetSec).coerceAtLeast(0.0),
                 hasTrailingSpace = hasTrailingSpace,
               ),
             )

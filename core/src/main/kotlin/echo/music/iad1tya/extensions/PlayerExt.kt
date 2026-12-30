@@ -19,12 +19,14 @@ fun Player.togglePlayPause() {
 }
 
 fun Player.toggleRepeatMode() {
+  // First tap repeats the current track immediately (OFF -> ONE -> ALL -> OFF) so tapping Repeat
+  // once gives instant audible repeat on the playing song before switching to queue repeat.
   repeatMode =
     when (repeatMode) {
-      REPEAT_MODE_OFF -> REPEAT_MODE_ALL
-      REPEAT_MODE_ALL -> REPEAT_MODE_ONE
-      REPEAT_MODE_ONE -> REPEAT_MODE_OFF
-      else -> throw IllegalStateException()
+      REPEAT_MODE_OFF -> REPEAT_MODE_ONE
+      REPEAT_MODE_ONE -> REPEAT_MODE_ALL
+      REPEAT_MODE_ALL -> REPEAT_MODE_OFF
+      else -> REPEAT_MODE_OFF
     }
 }
 

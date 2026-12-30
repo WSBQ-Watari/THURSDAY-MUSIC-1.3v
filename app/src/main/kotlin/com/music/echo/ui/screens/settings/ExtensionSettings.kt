@@ -91,9 +91,9 @@ fun ExtensionSettingsScreen(
   val (preferredAddonId, onPreferredAddonIdChange) =
     rememberPreference(key = PreferredAudioAddonIdKey, defaultValue = "")
   val (jioSaavnEnabled, onJioSaavnEnabledChange) =
-    rememberPreference(key = JioSaavnSourceEnabledKey, defaultValue = false)
+    rememberPreference(key = JioSaavnSourceEnabledKey, defaultValue = true)
   val (monochromeEnabled, onMonochromeEnabledChange) =
-    rememberPreference(key = MonochromeSourceEnabledKey, defaultValue = false)
+    rememberPreference(key = MonochromeSourceEnabledKey, defaultValue = true)
   val extraScope = rememberCoroutineScope()
   var extraSourceStatus by remember { mutableStateOf("Tap to test JioSaavn & Monochrome reachability") }
   var preferredAddonMenuExpanded by remember { mutableStateOf(false) }

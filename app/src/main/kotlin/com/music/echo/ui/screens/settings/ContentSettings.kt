@@ -189,7 +189,7 @@ fun ContentSettings(
   val (lyricsRomanizeMacedonian, onLyricsRomanizeMacedonianChange) =
     rememberPreference(LyricsRomanizeMacedonianKey, defaultValue = true)
   val (lyricsRomanizeAsMain, onLyricsRomanizeAsMainChange) =
-    rememberPreference(LyricsRomanizeAsMainKey, defaultValue = false)
+    rememberPreference(LyricsRomanizeAsMainKey, defaultValue = true)
 
   val (contentLanguage, onContentLanguageChange) =
     rememberPreference(key = ContentLanguageKey, defaultValue = "system")
@@ -440,17 +440,16 @@ fun ContentSettings(
   if (showProviderPriorityDialog) {
     val defaultOrder = LyricsProviderRegistry.getDefaultProviderOrder()
 
-    val userToggleable =
-      setOf("YouLyPlus", "Paxsenix", "BetterLyrics", "SimpMusic", "LrcLib", "Kugou")
-    val enabledProviders =
+    val toggleOff =
       setOfNotNull(
-        "LrcLib".takeIf { enableLrclib },
-        "Kugou".takeIf { enableKugou },
-        "BetterLyrics".takeIf { enableBetterLyrics },
-        "SimpMusic".takeIf { enableSimpMusic },
-        "YouLyPlus".takeIf { enableYouLyPlus },
-        "Paxsenix".takeIf { enablePaxsenix },
+        "LrcLib".takeIf { !enableLrclib },
+        "Kugou".takeIf { !enableKugou },
+        "BetterLyrics".takeIf { !enableBetterLyrics },
+        "SimpMusic".takeIf { !enableSimpMusic },
+        "YouLyPlus".takeIf { !enableYouLyPlus },
+        "Paxsenix".takeIf { !enablePaxsenix },
       )
+    val enabledProviders = defaultOrder.filter { it !in toggleOff }.toSet()
 
     val savedOrder = LyricsProviderRegistry.deserializeProviderOrder(lyricsProviderOrder)
     val normalizedOrder = savedOrder + defaultOrder.filter { it !in savedOrder }

@@ -21,11 +21,12 @@ import kotlinx.coroutines.withContext
 
 object MusicRecognitionService {
 
-  private const val RECORDING_SAMPLE_RATE = 44100
+  private val CANDIDATE_SAMPLE_RATES = intArrayOf(16000, 44100, 48000)
   private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
   private const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
 
   private const val RECORDING_DURATION_MS = 10000L
+  private const val MIN_AUDIO_DURATION_MS = 2000L
 
   private val _recognitionStatus = MutableStateFlow<RecognitionStatus>(RecognitionStatus.Ready)
   val recognitionStatus: StateFlow<RecognitionStatus> = _recognitionStatus.asStateFlow()
@@ -46,7 +47,11 @@ object MusicRecognitionService {
 
       try {
 
-        val audioData = recordAudio()
+        val (audioData, recordedRate) = recordAudio()
+        if (audioData.size < 4) {
+          _recognitionStatus.value = RecognitionStatus.Error("Microphone captured no audio. Please check mic access.")
+          return@withContext _recognitionStatus.value
+        }
 
         _recognitionStatus.value = RecognitionStatus.Processing
 
@@ -54,7 +59,7 @@ object MusicRecognitionService {
           DecodedAudio(
             data = audioData,
             channelCount = 1,
-            sampleRate = RECORDING_SAMPLE_RATE,
+            sampleRate = recordedRate,
             pcmEncoding = AUDIO_FORMAT,
           )
 
@@ -66,15 +71,12 @@ object MusicRecognitionService {
             return@withContext _recognitionStatus.value
           }
 
-        require(
-          resampledAudio.channelCount == 1 &&
-            resampledAudio.sampleRate == VibraSignature.REQUIRED_SAMPLE_RATE &&
-            resampledAudio.pcmEncoding == AudioFormat.ENCODING_PCM_16BIT &&
-            ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN &&
-            resampledAudio.data.isNotEmpty() &&
-            resampledAudio.data.size % 2 == 0,
-        ) {
-          "Invalid audio format for fingerprint generation"
+        val sampleDurationMs =
+          (resampledAudio.data.size / 2) * 1000L / VibraSignature.REQUIRED_SAMPLE_RATE
+        if (sampleDurationMs < MIN_AUDIO_DURATION_MS) {
+          _recognitionStatus.value =
+            RecognitionStatus.Error("Captured clip was too short. Please try again.")
+          return@withContext _recognitionStatus.value
         }
 
         val signature =
@@ -85,9 +87,6 @@ object MusicRecognitionService {
               RecognitionStatus.Error("Failed to generate fingerprint: ${e.message}")
             return@withContext _recognitionStatus.value
           }
-
-        val sampleDurationMs =
-          (resampledAudio.data.size / 2) * 1000L / VibraSignature.REQUIRED_SAMPLE_RATE
 
         val result = Shazam.recognize(signature, sampleDurationMs)
 
@@ -114,39 +113,65 @@ object MusicRecognitionService {
     }
 
   @SuppressLint("MissingPermission")
-  private suspend fun recordAudio(): ByteArray =
+  private suspend fun recordAudio(): Pair<ByteArray, Int> =
     withContext(Dispatchers.IO) {
-      val bufferSize =
-        AudioRecord.getMinBufferSize(RECORDING_SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
+      val audioSources =
+        intArrayOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION)
+      var chosenRecord: AudioRecord? = null
+      var chosenRate = 16000
+      var chosenBufSize = 0
+
+      outer@ for (rate in CANDIDATE_SAMPLE_RATES) {
+        val minBuf = AudioRecord.getMinBufferSize(rate, CHANNEL_CONFIG, AUDIO_FORMAT)
+        if (minBuf <= 0) continue
+        // ~400 ms ring buffer prevents dropouts during UI/GC pauses.
+        val bufSize = maxOf(minBuf * 4, rate * 2 * 2 / 5)
+        for (source in audioSources) {
+          val candidate =
+            runCatching { AudioRecord(source, rate, CHANNEL_CONFIG, AUDIO_FORMAT, bufSize) }
+              .getOrNull()
+          if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+            chosenRecord = candidate
+            chosenRate = rate
+            chosenBufSize = bufSize
+            break@outer
+          } else {
+            runCatching { candidate?.release() }
+          }
+        }
+      }
 
       val audioRecord =
-        AudioRecord(
-          MediaRecorder.AudioSource.MIC,
-          RECORDING_SAMPLE_RATE,
-          CHANNEL_CONFIG,
-          AUDIO_FORMAT,
-          bufferSize,
-        )
+        chosenRecord ?: throw IllegalStateException("Could not initialize device microphone")
 
       val outputStream = ByteArrayOutputStream()
-      val buffer = ByteArray(bufferSize)
+      val buffer = ByteArray(chosenBufSize)
       val startTime = System.currentTimeMillis()
 
       try {
         audioRecord.startRecording()
+        if (audioRecord.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+          throw IllegalStateException("Microphone is unavailable or in use by another app")
+        }
 
         while (System.currentTimeMillis() - startTime < RECORDING_DURATION_MS && isActive) {
-          val bytesRead = audioRecord.read(buffer, 0, bufferSize)
+          val bytesRead = audioRecord.read(buffer, 0, chosenBufSize)
           if (bytesRead > 0) {
             outputStream.write(buffer, 0, bytesRead)
+          } else if (bytesRead < 0) {
+            break
           }
         }
       } finally {
-        audioRecord.stop()
-        audioRecord.release()
+        runCatching {
+          if (audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+            audioRecord.stop()
+          }
+        }
+        runCatching { audioRecord.release() }
       }
 
-      outputStream.toByteArray()
+      outputStream.toByteArray() to chosenRate
     }
 
   fun reset() {

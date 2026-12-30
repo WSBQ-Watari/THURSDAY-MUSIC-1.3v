@@ -127,14 +127,17 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
     }
 
     applicationScope.launch(Dispatchers.IO) {
+      val lowRam = isLowMemoryDevice()
+      val defaultDiskMb = if (lowRam) 64 else 512
       dataStore.data
         .map {
           (try {
             it[MaxImageCacheSizeKey]
           } catch (e: Exception) {
             null
-          }) ?: 512
+          }) ?: defaultDiskMb
         }
+        .map { if (lowRam) it.coerceAtMost(128) else it }
         .distinctUntilChanged()
         .collect { size ->
           cachedCoilCacheSize = size
@@ -164,6 +167,69 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
 
   private suspend fun initializeSettings() {
     val settings = dataStore.data.first()
+    val lowRam = isLowMemoryDevice()
+    val defaultsKey = androidx.datastore.preferences.core.booleanPreferencesKey("defaults_v132_applied")
+    if (settings[defaultsKey] != true) {
+      dataStore.edit { prefs ->
+        prefs[defaultsKey] = true
+        // Audio sources, max quality & AI defaults
+        prefs[JioSaavnSourceEnabledKey] = true
+        prefs[MonochromeSourceEnabledKey] = true
+        prefs[AiRecommendationsKey] = true
+        prefs[CreateFromTasteDailyKey] = true
+        prefs[AiWeatherBackendEnabledKey] = true
+        prefs[AudioQualityWifiKey] = AudioQuality.LOSSLESS.name
+        prefs[AudioQualityCellularKey] = AudioQuality.LOSSLESS.name
+        prefs[AudioNormalizationKey] = false
+        prefs[DolbyAtmosEnabledKey] = true
+        prefs[SpatialAudioKey] = true
+        prefs[CrossfadeEnabledKey] = true
+        prefs[CrossfadeDurationKey] = 6000f
+        prefs[AutomixCrossfadeKey] = true
+        prefs[CrossmixStyleKey] = "AUTO"
+        prefs[CrossmixLengthKey] = "MEDIUM"
+        prefs[CrossmixStuntsKey] = true
+        prefs[AutoLoadMoreKey] = true
+        prefs[AutoDownloadOnLikeKey] = true
+        prefs[AutoDownloadOnListenKey] = true
+        // Fresh electric violet seed distinct from DefaultThemeColor so it applies on Android 12+ too.
+        prefs[SelectedThemeColorKey] = 0xFF8B5CF6.toInt()
+        // Visual & haptic enhancements for normal (non-low-RAM) phones.
+        if (!lowRam) {
+          prefs[PlayerBackgroundStyleKey] = PlayerBackgroundStyle.APPLE_MUSIC.name
+          prefs[CanvasThumbnailAnimationKey] = true
+          prefs[AlbumCanvasEnabledKey] = true
+          prefs[AppleMusicLyricsBlurKey] = true
+          prefs[LyricsAnimationStyleKey] = LyricsAnimationStyle.APPLE_V2.name
+          prefs[EnableHapticsKey] = true
+          prefs[EnableMusicHapticsKey] = true
+          prefs[HapticIntensityKey] = HapticIntensity.PRONOUNCED.name
+          prefs[LiquidGlassGlobalEnabledKey] = true
+          prefs[LiquidGlassVibrancyKey] = 1.35f
+          prefs[LiquidGlassBlurRadiusKey] = 20f
+          prefs[LiquidGlassLensHeightKey] = 0.55f
+          prefs[LiquidGlassLensAmountKey] = 0.50f
+          prefs[LiquidGlassChromaticAberrationKey] = true
+          prefs[LiquidGlassDepthEffectKey] = true
+          prefs[LiquidGlassSurfaceOpacityKey] = 0.28f
+          prefs[LiquidGlassPlayerEnabledKey] = true
+          prefs[LiquidGlassMiniPlayerEnabledKey] = true
+          prefs[LiquidGlassNavBarEnabledKey] = true
+          prefs[UseFloatingNavBarKey] = true
+        }
+      }
+    }
+    val v133Key = androidx.datastore.preferences.core.booleanPreferencesKey("defaults_v133_applied")
+    if (settings[v133Key] != true) {
+      dataStore.edit { prefs ->
+        prefs[v133Key] = true
+        if (!lowRam) {
+          // AppearanceSettings shows "Apple Music Inspired" as !useNewPlayerDesign.
+          prefs[UseNewPlayerDesignKey] = false
+          prefs[PlayerBackgroundStyleKey] = PlayerBackgroundStyle.APPLE_MUSIC.name
+        }
+      }
+    }
     val locale = Locale.getDefault()
     val languageTag = locale.language
 
@@ -368,22 +434,50 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
 
   @Volatile private var cachedCoilCacheSize: Int? = null
 
+  private fun isLowMemoryDevice(): Boolean {
+    val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+      ?: return false
+    if (am.isLowRamDevice) return true
+    return try {
+      val info = android.app.ActivityManager.MemoryInfo()
+      am.getMemoryInfo(info)
+      info.totalMem in 1L..1_610_612_736L // <= 1.5 GB RAM (e.g., Galaxy J2 Core / older Go phones)
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (
+      level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+        (isLowMemoryDevice() && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+    ) {
+      runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+    }
+  }
+
   override fun newImageLoader(context: PlatformContext): ImageLoader {
+    val lowRam = isLowMemoryDevice()
+    val defaultDiskMb = if (lowRam) 64 else 512
     val cacheSize =
       cachedCoilCacheSize
         ?: getSharedPreferences("coil_cache_prefs", Context.MODE_PRIVATE)
-          .getInt("max_image_cache_mb", 512)
+          .getInt("max_image_cache_mb", defaultDiskMb)
+          .let { if (lowRam) it.coerceAtMost(128) else it }
           .also { cachedCoilCacheSize = it }
     return ImageLoader.Builder(this)
       .apply {
-        crossfade(150)
+        if (lowRam) crossfade(false) else crossfade(150)
         allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
         components {
           add(YouTubeThumbnailFallbackInterceptor())
           add(LocalAlbumArtFetcher.Factory())
         }
 
-        memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.20).build() }
+        memoryCache {
+          MemoryCache.Builder().maxSizePercent(context, if (lowRam) 0.08 else 0.20).build()
+        }
         if (cacheSize == 0) {
           diskCachePolicy(CachePolicy.DISABLED)
         } else {

@@ -635,8 +635,8 @@ private fun formatGitHubDate(githubDate: String): String =
   }
 
 fun isNewerVersion(latestVersion: String, currentVersion: String): Boolean {
-  val latestVersionClean = latestVersion.removePrefix("b").removePrefix("v")
-  val currentVersionClean = currentVersion.removePrefix("b").removePrefix("v")
+  val latestVersionClean = latestVersion.removePrefix("b").removePrefix("v").substringBefore("-")
+  val currentVersionClean = currentVersion.removePrefix("b").removePrefix("v").substringBefore("-")
 
   val latestParts = latestVersionClean.split(".").map { it.toIntOrNull() ?: 0 }
   val currentParts = currentVersionClean.split(".").map { it.toIntOrNull() ?: 0 }
@@ -651,13 +651,163 @@ fun isNewerVersion(latestVersion: String, currentVersion: String): Boolean {
   }
 
   if (latestVersionClean == currentVersionClean) {
-    val latestIsBeta = latestVersion.startsWith("b")
-    val currentIsBeta = currentVersion.startsWith("b")
+    val latestIsBeta = latestVersion.startsWith("b") || latestVersion.contains("-beta", true)
+    val currentIsBeta = currentVersion.startsWith("b") || currentVersion.contains("-beta", true)
 
     if (currentIsBeta && !latestIsBeta) return true
   }
 
   return false
+}
+
+const val UPDATE_WEBSITE_URL = "https://thursdaymusic.vercel.app"
+private const val GITHUB_RELEASES_API_URL =
+  "https://api.github.com/repos/WSBQ-Watari/THURSDAY-MUSIC-1.3v/releases"
+
+private fun formatApkSize(bytes: Long): String {
+  if (bytes <= 0L) return ""
+  return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+/**
+ * Picks the best matching APK asset for this device's CPU ABI and app flavor (e.g. `armeabi-v7a`
+ * for older 32-bit devices like Galaxy J2 Core, `arm64-v8a` for modern phones, or `universal`).
+ */
+internal fun selectBestApkAsset(assets: JSONArray?): Pair<String?, String> {
+  if (assets == null || assets.length() == 0) return null to ""
+  val supportedAbis = Build.SUPPORTED_ABIS.map { it.lowercase(java.util.Locale.US) }
+  val primaryAbi = supportedAbis.firstOrNull().orEmpty()
+  val wantGms = BuildConfig.CAST_AVAILABLE
+
+  var bestUrl: String? = null
+  var bestSize = ""
+  var bestScore = Int.MIN_VALUE
+
+  for (i in 0 until assets.length()) {
+    val asset = assets.optJSONObject(i) ?: continue
+    val name = asset.optString("name", "").lowercase(java.util.Locale.US)
+    val url = asset.optString("browser_download_url", "").takeIf { it.isNotBlank() } ?: continue
+    if (!name.endsWith(".apk")) continue
+
+    var score = 0
+    val matchesArm64 = name.contains("arm64") || name.contains("v8a")
+    val matchesArmv7 = name.contains("armeabi") || name.contains("v7a") || name.contains("armv7")
+    val matchesX8664 = name.contains("x86_64") || name.contains("x64")
+    val matchesX86 = !matchesX8664 && name.contains("x86")
+    val isUniversal = name.contains("universal")
+
+    score +=
+      when {
+        primaryAbi.contains("arm64") && matchesArm64 -> 50
+        (primaryAbi.contains("armeabi") || primaryAbi.contains("armv7")) && matchesArmv7 -> 50
+        primaryAbi == "x86_64" && matchesX8664 -> 50
+        primaryAbi == "x86" && matchesX86 -> 50
+        isUniversal -> 30
+        supportedAbis.any { it.contains("armeabi") } && matchesArmv7 -> 20
+        supportedAbis.any { it.contains("arm64") } && matchesArm64 -> 20
+        !matchesArm64 && !matchesArmv7 && !matchesX8664 && !matchesX86 -> 15
+        else -> -50
+      }
+
+    val isGms = name.contains("gms")
+    val isFoss = name.contains("foss")
+    score +=
+      when {
+        wantGms && isGms -> 10
+        !wantGms && isFoss -> 10
+        !isGms && !isFoss -> 5
+        else -> -5
+      }
+
+    if (name.contains("release")) score += 5
+    if (name.contains("debug")) score -= 20
+
+    if (score > bestScore) {
+      bestScore = score
+      bestUrl = url
+      bestSize = formatApkSize(asset.optLong("size", 0L))
+    }
+  }
+
+  return bestUrl to bestSize
+}
+
+private fun extractFirstImageUrl(markdown: String?): String? {
+  if (markdown.isNullOrBlank()) return null
+  val match = Regex("""!\[[^]]*]\((https?://[^)\s]+)\)""").find(markdown)
+  return match?.groupValues?.getOrNull(1)
+}
+
+fun enqueueUpdateDownload(
+  context: Context,
+  apkUrl: String,
+  version: String,
+  fileSize: String,
+) {
+  DownloadNotificationManager.initialize(context.applicationContext)
+  val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+  val downloadRequest =
+    OneTimeWorkRequestBuilder<UpdateDownloadWorker>()
+      .setInputData(
+        workDataOf(
+          "apk_url" to apkUrl,
+          "version" to version,
+          "file_size" to fileSize,
+        ),
+      )
+      .setConstraints(constraints)
+      .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, java.util.concurrent.TimeUnit.SECONDS)
+      .addTag("update_download")
+      .build()
+  WorkManager.getInstance(context)
+    .enqueueUniqueWork("update_download", ExistingWorkPolicy.REPLACE, downloadRequest)
+}
+
+fun launchApkInstaller(context: Context, file: File): Boolean {
+  if (!file.exists()) return false
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    if (!context.packageManager.canRequestPackageInstalls()) {
+      val intent =
+        Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+          data = Uri.parse("package:${context.packageName}")
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      context.startActivity(intent)
+      return false
+    }
+  }
+  val uri = FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", file)
+  val installIntent =
+    Intent(Intent.ACTION_VIEW).apply {
+      setDataAndType(uri, "application/vnd.android.package-archive")
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+  ContextCompat.startActivity(context, installIntent, null)
+  return true
+}
+
+private fun fetchGitHubJson(url: String): Pair<Int, String?> {
+  val conn =
+    (URL(url).openConnection() as java.net.HttpURLConnection).apply {
+      requestMethod = "GET"
+      connectTimeout = 15_000
+      readTimeout = 15_000
+      setRequestProperty("Accept", "application/vnd.github+json")
+      setRequestProperty("User-Agent", "ThursdayMusic/${BuildConfig.VERSION_NAME}")
+    }
+  return try {
+    val code = conn.responseCode
+    val body =
+      if (code in 200..299) {
+        conn.inputStream.bufferedReader().use { it.readText() }
+      } else {
+        null
+      }
+    code to body
+  } finally {
+    conn.disconnect()
+  }
 }
 
 suspend fun checkForUpdate(
@@ -675,9 +825,71 @@ suspend fun checkForUpdate(
     ) -> Unit,
   onError: () -> Unit,
 ) {
-  withContext(Dispatchers.Main) {
-    onSuccess(BuildConfig.VERSION_NAME, false, emptyList(), "", "", null, null, null)
-  }
+  val includeBeta = getBetaUpdatesSetting(context)
+  val result =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val url =
+          if (includeBeta) "$GITHUB_RELEASES_API_URL?per_page=10"
+          else "$GITHUB_RELEASES_API_URL/latest"
+        val (code, body) = fetchGitHubJson(url)
+        if (code == java.net.HttpURLConnection.HTTP_NOT_FOUND) return@runCatching null
+        if (code !in 200..299 || body.isNullOrBlank()) {
+          throw IllegalStateException("GitHub releases API returned HTTP $code")
+        }
+        if (includeBeta) {
+          val arr = JSONArray(body)
+          (0 until arr.length())
+            .asSequence()
+            .mapNotNull { arr.optJSONObject(it) }
+            .firstOrNull { !it.optBoolean("draft", false) }
+        } else {
+          JSONObject(body)
+        }
+      }
+    }
+
+  result.fold(
+    onSuccess = { release ->
+      if (release == null) {
+        withContext(Dispatchers.Main) {
+          onSuccess(BuildConfig.VERSION_NAME, false, emptyList(), "", "", null, null, null)
+        }
+        return
+      }
+      val tag = release.optString("tag_name", "").trim()
+      if (tag.isBlank()) {
+        withContext(Dispatchers.Main) {
+          onSuccess(BuildConfig.VERSION_NAME, false, emptyList(), "", "", null, null, null)
+        }
+        return
+      }
+      val isAvailable = isNewerVersion(tag, BuildConfig.VERSION_NAME)
+      val rawBody = release.optString("body", "").takeIf { it.isNotBlank() }
+      val (description, sections) =
+        if (rawBody != null) parseMarkdownToSections(rawBody) else (null to emptyList())
+      val (apkUrl, size) = selectBestApkAsset(release.optJSONArray("assets"))
+      val releaseDate = formatGitHubDate(release.optString("published_at", ""))
+      val imageUrl = extractFirstImageUrl(rawBody)
+
+      withContext(Dispatchers.Main) {
+        onSuccess(
+          tag,
+          isAvailable,
+          sections,
+          size,
+          releaseDate,
+          description,
+          imageUrl,
+          apkUrl,
+        )
+      }
+    },
+    onFailure = { e ->
+      Log.w("EchoUpdater", "Failed to check for updates: ${e.message}")
+      withContext(Dispatchers.Main) { onError() }
+    },
+  )
 }
 
 const val KEY_LAST_SEEN_CHANGELOG_VERSION = "last_seen_changelog_version"
@@ -698,23 +910,30 @@ data class WhatsNewInfo(
 )
 
 /**
- * URLConnection defaults both connect and read timeouts to 0 (infinite) — opening a stream without
- * setting them can hang this Dispatchers.IO call indefinitely on a stalled request.
- */
-private fun openTimedStream(url: String): java.io.InputStream =
-  (URL(url).openConnection() as java.net.URLConnection)
-    .apply {
-      connectTimeout = 15_000
-      readTimeout = 15_000
-    }
-    .getInputStream()
-
-/**
  * Looks up the release whose tag matches [currentVersion] (not necessarily the latest — the user
  * may be a version or two behind "latest" right after installing an update) and returns its
  * changelog, mirroring the parsing [checkForUpdate] does for the newest release.
  */
-suspend fun fetchChangelogForVersion(currentVersion: String): WhatsNewInfo? = null
+suspend fun fetchChangelogForVersion(currentVersion: String): WhatsNewInfo? =
+  withContext(Dispatchers.IO) {
+    val clean = currentVersion.trim().removePrefix("v")
+    if (clean.isBlank()) return@withContext null
+    for (tag in listOf("v$clean", clean)) {
+      val info =
+        runCatching {
+          val (code, body) = fetchGitHubJson("$GITHUB_RELEASES_API_URL/tags/$tag")
+          if (code !in 200..299 || body.isNullOrBlank()) return@runCatching null
+          val rawBody = JSONObject(body).optString("body", "").takeIf { it.isNotBlank() }
+            ?: return@runCatching null
+          val (description, sections) = parseMarkdownToSections(rawBody)
+          if (sections.isEmpty() && description.isNullOrBlank()) null
+          else WhatsNewInfo(changelog = sections, description = description)
+        }
+          .getOrNull()
+      if (info != null) return@withContext info
+    }
+    null
+  }
 
 @Composable
 fun WhatsNewDialog(

@@ -8,6 +8,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import echo.music.iad1tya.BuildConfig
 import echo.music.iad1tya.R
 import java.io.File
 import java.io.FileOutputStream
@@ -26,6 +27,7 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
       val apkUrl = inputData.getString("apk_url") ?: return@withContext Result.failure()
       val version = inputData.getString("version") ?: "unknown"
       val fileSize = inputData.getString("file_size") ?: ""
+      DownloadNotificationManager.initialize(applicationContext)
 
       try {
         val startingNotification =
@@ -43,13 +45,9 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
         setForeground(foregroundInfo)
       } catch (e: Exception) {}
 
+      var connection: HttpURLConnection? = null
       try {
-        val url = URL(apkUrl)
-        val connection = url.openConnection() as HttpURLConnection
-        connection.requestMethod = "GET"
-        connection.connectTimeout = 15000
-        connection.readTimeout = 15000
-        connection.connect()
+        connection = openFollowingRedirects(apkUrl)
 
         if (connection.responseCode != HttpURLConnection.HTTP_OK) {
           DownloadNotificationManager.showDownloadFailed(
@@ -186,6 +184,34 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
           e.message ?: context.getString(R.string.download_failed),
         )
         Result.failure()
+      } finally {
+        connection?.disconnect()
       }
     }
+
+  private fun openFollowingRedirects(startUrl: String, maxRedirects: Int = 5): HttpURLConnection {
+    var currentUrl = startUrl
+    repeat(maxRedirects + 1) { hop ->
+      val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        instanceFollowRedirects = true
+        connectTimeout = 15_000
+        readTimeout = 30_000
+        setRequestProperty("User-Agent", "ThursdayMusic/${BuildConfig.VERSION_NAME}")
+      }
+      conn.connect()
+      val code = conn.responseCode
+      if (code in listOf(301, 302, 303, 307, 308)) {
+        val location = conn.getHeaderField("Location")
+        conn.disconnect()
+        if (location.isNullOrBlank() || hop == maxRedirects) {
+          throw IOException("Invalid redirect ($code) while downloading update")
+        }
+        currentUrl = URL(URL(currentUrl), location).toString()
+      } else {
+        return conn
+      }
+    }
+    throw IOException("Too many redirects while downloading update")
+  }
 }

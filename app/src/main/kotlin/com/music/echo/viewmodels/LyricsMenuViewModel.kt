@@ -88,7 +88,7 @@ constructor(
     lyricsEntity: LyricsEntity?,
   ) {
     viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-      val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
+      val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata, forceRefresh = true)
       database.query {
         lyricsEntity?.let(::delete)
         upsert(

@@ -37,6 +37,15 @@ class UsbDacAudioSink(
   private var activeDacBitDepth: Int = 16
   private var activeContainerBitDepth: Int = 16
   private var conversionBuffer = ByteArray(0)
+  private var ditherState: Int = 0x51A7F3C9
+
+  private fun tpdfDither(): Double {
+    ditherState = ditherState * 1664525 + 1013904223
+    val r1 = (ditherState ushr 8).toDouble() / 16777216.0
+    ditherState = ditherState * 1664525 + 1013904223
+    val r2 = (ditherState ushr 8).toDouble() / 16777216.0
+    return r1 - r2
+  }
 
   private fun getBytesPerSample(encoding: Int): Int =
     when (encoding) {
@@ -109,6 +118,45 @@ class UsbDacAudioSink(
     return conversionBuffer
   }
 
+  private fun convertFloatPcm(
+    src: ByteArray,
+    srcOffset: Int,
+    srcLen: Int,
+    dstBitDepth: Int,
+  ): ByteArray {
+    val numSamples = srcLen / 4
+    val dstBytesPerSample = dstBitDepth / 8
+    val needed = numSamples * dstBytesPerSample
+    if (conversionBuffer.size < needed) conversionBuffer = ByteArray(needed)
+    val fb = java.nio.ByteBuffer.wrap(src, srcOffset, srcLen).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    var d = 0
+    for (i in 0 until numSamples) {
+      val f = fb.getFloat().toDouble().let { if (it.isFinite()) it.coerceIn(-1.0, 1.0) else 0.0 }
+      when (dstBitDepth) {
+        16 -> {
+          val v = Math.rint(f * 32768.0 + tpdfDither()).coerceIn(-32768.0, 32767.0).toInt()
+          conversionBuffer[d] = (v and 0xFF).toByte()
+          conversionBuffer[d + 1] = ((v ushr 8) and 0xFF).toByte()
+        }
+        24 -> {
+          val v = Math.rint(f * 8388608.0).coerceIn(-8388608.0, 8388607.0).toInt()
+          conversionBuffer[d] = (v and 0xFF).toByte()
+          conversionBuffer[d + 1] = ((v ushr 8) and 0xFF).toByte()
+          conversionBuffer[d + 2] = ((v ushr 16) and 0xFF).toByte()
+        }
+        32 -> {
+          val v = Math.rint(f * 2147483648.0).coerceIn(-2147483648.0, 2147483647.0).toInt()
+          conversionBuffer[d] = (v and 0xFF).toByte()
+          conversionBuffer[d + 1] = ((v ushr 8) and 0xFF).toByte()
+          conversionBuffer[d + 2] = ((v ushr 16) and 0xFF).toByte()
+          conversionBuffer[d + 3] = ((v ushr 24) and 0xFF).toByte()
+        }
+      }
+      d += dstBytesPerSample
+    }
+    return conversionBuffer
+  }
+
   override fun setListener(listener: AudioSink.Listener) {
     this.listener = listener
   }
@@ -122,7 +170,8 @@ class UsbDacAudioSink(
       encoding != Format.NO_VALUE &&
         encoding != C.ENCODING_PCM_16BIT &&
         encoding != C.ENCODING_PCM_24BIT &&
-        encoding != C.ENCODING_PCM_32BIT
+        encoding != C.ENCODING_PCM_32BIT &&
+        encoding != C.ENCODING_PCM_FLOAT
     ) {
       return false
     }
@@ -149,7 +198,8 @@ class UsbDacAudioSink(
     if (startMediaTimeUs == AudioSink.CURRENT_POSITION_NOT_SET) {
       return AudioSink.CURRENT_POSITION_NOT_SET
     }
-    val sampleRate = inputFormat?.sampleRate ?: 44100
+    val sampleRate =
+      activeStreamSampleRate.takeIf { it > 0 } ?: inputFormat?.sampleRate ?: 44100
     if (sampleRate <= 0) return startMediaTimeUs
     val frames =
       if (driver.isLoaded() && isStreaming) {
@@ -196,9 +246,13 @@ class UsbDacAudioSink(
       val inputBitDepth =
         when (format?.pcmEncoding) {
           C.ENCODING_PCM_24BIT -> 24
-          C.ENCODING_PCM_32BIT -> 32
+          C.ENCODING_PCM_32BIT,
+          C.ENCODING_PCM_FLOAT -> 32
           else -> 16
         }
+      // Prefer a 24-bit+ alt-setting even for 16-bit sources so software volume attenuation has
+      // 8 extra bits of headroom instead of raising quantization hiss on sensitive IEMs.
+      val preferredBitDepth = if (inputBitDepth == 16) 24 else inputBitDepth
 
       val matching =
         capabilities.supportedFormats.firstOrNull { fmt ->
@@ -209,8 +263,18 @@ class UsbDacAudioSink(
             (format?.channelCount == null ||
               format.channelCount == Format.NO_VALUE ||
               fmt.channels == channels) &&
-            fmt.bitDepth == inputBitDepth
+            fmt.bitDepth >= preferredBitDepth
         }
+          ?: capabilities.supportedFormats.firstOrNull { fmt ->
+            (format?.sampleRate == null ||
+              format.sampleRate == Format.NO_VALUE ||
+              fmt.sampleRates.isEmpty() ||
+              fmt.sampleRates.contains(sampleRate)) &&
+              (format?.channelCount == null ||
+                format.channelCount == Format.NO_VALUE ||
+                fmt.channels == channels) &&
+              fmt.bitDepth == inputBitDepth
+          }
           ?: capabilities.supportedFormats.firstOrNull { fmt ->
             (format?.sampleRate == null ||
               format.sampleRate == Format.NO_VALUE ||
@@ -303,10 +367,12 @@ class UsbDacAudioSink(
       if (inputFormat?.channelCount != null && inputFormat?.channelCount != Format.NO_VALUE)
         inputFormat!!.channelCount
       else 2
+    val isFloatInput = inputFormat?.pcmEncoding == C.ENCODING_PCM_FLOAT
     val inputBitDepth =
       when (inputFormat?.pcmEncoding) {
         C.ENCODING_PCM_24BIT -> 24
-        C.ENCODING_PCM_32BIT -> 32
+        C.ENCODING_PCM_32BIT,
+        C.ENCODING_PCM_FLOAT -> 32
         else -> 16
       }
 
@@ -314,7 +380,11 @@ class UsbDacAudioSink(
 
     val pcmToSend: ByteArray
     val bytesToSend: Int
-    if (targetContainerBitDepth == inputBitDepth) {
+    if (isFloatInput) {
+      pcmToSend = convertFloatPcm(scratchBuffer, 0, remaining, targetContainerBitDepth)
+      val numFrames = remaining / maxOf(1, channels * 4)
+      bytesToSend = numFrames * channels * (targetContainerBitDepth / 8)
+    } else if (targetContainerBitDepth == inputBitDepth) {
       pcmToSend = scratchBuffer
       bytesToSend = remaining
     } else {

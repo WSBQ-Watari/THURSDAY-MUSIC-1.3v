@@ -31,6 +31,15 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
   private var preampGain: Double = 1.0
   private var pendingProfile: ParametricEQ? = null
   private var nativeHandle: Long = 0L
+  private var ditherState: Int = 0x12345678
+
+  private fun tpdfDither(): Double {
+    ditherState = ditherState * 1664525 + 1013904223
+    val r1 = (ditherState ushr 8).toDouble() / 16777216.0
+    ditherState = ditherState * 1664525 + 1013904223
+    val r2 = (ditherState ushr 8).toDouble() / 16777216.0
+    return r1 - r2
+  }
 
   companion object {
     private const val TAG = "CustomEqualizerAudioProcessor"
@@ -139,9 +148,13 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
         .d("Applied pending profile with ${filters.size} bands and ${profile.preamp} dB preamp")
     }
 
-    if (encoding != C.ENCODING_PCM_16BIT || channelCount > 2) {
-      val exception = AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
-      throw exception
+    val supported =
+      encoding == C.ENCODING_PCM_16BIT ||
+        encoding == C.ENCODING_PCM_24BIT ||
+        encoding == C.ENCODING_PCM_32BIT ||
+        encoding == C.ENCODING_PCM_FLOAT
+    if (!supported || channelCount !in 1..2) {
+      throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
     }
 
     isActive = true
@@ -178,80 +191,138 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
       outputBuffer.clear()
     }
 
+    // Ensure little-endian reads/writes for multi-byte integer/float PCM.
+    inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+    outputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+
     when (encoding) {
-      C.ENCODING_PCM_16BIT -> {
-        if (
-          NativeDspBridge.nativeLoaded &&
-            nativeHandle != 0L &&
-            inputBuffer.isDirect &&
-            outputBuffer.isDirect &&
-            NativeDspBridge.nativeEqProcessPcm16(
-              nativeHandle,
-              channelCount,
-              inputBuffer,
-              inputBuffer.position(),
-              inputSize,
-              outputBuffer,
-            )
-        ) {
-          inputBuffer.position(inputBuffer.limit())
-          outputBuffer.position(0)
-          outputBuffer.limit(inputSize)
-          return
-        }
-        processAudioBuffer16Bit(inputBuffer, outputBuffer)
-      }
-      else -> {
-        outputBuffer.put(inputBuffer)
-      }
+      // Uses double-precision biquads + TPDF dither on 16-bit (avoids quantization hiss
+      // and adds full Hi-Res 24-bit, 32-bit, and Float32 support).
+      C.ENCODING_PCM_16BIT -> processAudioBuffer16Bit(inputBuffer, outputBuffer)
+      C.ENCODING_PCM_24BIT -> processAudioBuffer24Bit(inputBuffer, outputBuffer)
+      C.ENCODING_PCM_32BIT -> processAudioBuffer32Bit(inputBuffer, outputBuffer)
+      C.ENCODING_PCM_FLOAT -> processAudioBufferFloat(inputBuffer, outputBuffer)
+      else -> outputBuffer.put(inputBuffer)
     }
 
     outputBuffer.flip()
   }
 
   private fun processAudioBuffer16Bit(input: ByteBuffer, output: ByteBuffer) {
-    val sampleCount = input.remaining() / 2
+    val frameCount = (input.remaining() / 2) / channelCount
 
-    repeat(sampleCount / channelCount) {
+    repeat(frameCount) {
       when (channelCount) {
         1 -> {
-          val sample = input.getShort().toDouble() / 32768.0
-          var processed = sample
-
-          for (filter in filters) {
-            processed = filter.processSample(processed)
-          }
-
+          var processed = input.getShort().toDouble() / 32768.0
+          for (filter in filters) processed = filter.processSample(processed)
           processed *= preampGain
-
-          val outputSample = (processed * 32768.0).coerceIn(-32768.0, 32767.0).toInt().toShort()
-          output.putShort(outputSample)
+          val dithered = processed * 32768.0 + tpdfDither()
+          val out = if (dithered.isFinite()) Math.rint(dithered).coerceIn(-32768.0, 32767.0).toInt().toShort() else 0
+          output.putShort(out)
         }
         2 -> {
-          val leftSample = input.getShort().toDouble() / 32768.0
-          val rightSample = input.getShort().toDouble() / 32768.0
-
-          var processedLeft = leftSample
-          var processedRight = rightSample
-
+          var left = input.getShort().toDouble() / 32768.0
+          var right = input.getShort().toDouble() / 32768.0
           for (filter in filters) {
-            val (left, right) = filter.processStereo(processedLeft, processedRight)
-            processedLeft = left
-            processedRight = right
+            val pair = filter.processStereo(left, right)
+            left = pair.first
+            right = pair.second
           }
-
-          processedLeft *= preampGain
-          processedRight *= preampGain
-
-          val outputLeft = (processedLeft * 32768.0).coerceIn(-32768.0, 32767.0).toInt().toShort()
-          val outputRight = (processedRight * 32768.0).coerceIn(-32768.0, 32767.0).toInt().toShort()
-
-          output.putShort(outputLeft)
-          output.putShort(outputRight)
+          left *= preampGain
+          right *= preampGain
+          val lD = left * 32768.0 + tpdfDither()
+          val rD = right * 32768.0 + tpdfDither()
+          output.putShort(if (lD.isFinite()) Math.rint(lD).coerceIn(-32768.0, 32767.0).toInt().toShort() else 0)
+          output.putShort(if (rD.isFinite()) Math.rint(rD).coerceIn(-32768.0, 32767.0).toInt().toShort() else 0)
         }
-        else -> {
-          repeat(channelCount) { output.putShort(input.getShort()) }
+        else -> repeat(channelCount) { output.putShort(input.getShort()) }
+      }
+    }
+  }
+
+  private fun readInt24(buf: ByteBuffer): Int {
+    val b0 = buf.get().toInt() and 0xFF
+    val b1 = buf.get().toInt() and 0xFF
+    val b2 = buf.get().toInt() // sign-extended MSB
+    return b0 or (b1 shl 8) or (b2 shl 16)
+  }
+
+  private fun writeInt24(buf: ByteBuffer, value: Int) {
+    val clamped = value.coerceIn(-8388608, 8388607)
+    buf.put((clamped and 0xFF).toByte())
+    buf.put(((clamped ushr 8) and 0xFF).toByte())
+    buf.put(((clamped ushr 16) and 0xFF).toByte())
+  }
+
+  private fun processAudioBuffer24Bit(input: ByteBuffer, output: ByteBuffer) {
+    val frameCount = (input.remaining() / 3) / channelCount
+    repeat(frameCount) {
+      if (channelCount == 1) {
+        var s = readInt24(input).toDouble() / 8388608.0
+        for (filter in filters) s = filter.processSample(s)
+        val scaled = s * preampGain * 8388608.0
+        writeInt24(output, if (scaled.isFinite()) Math.rint(scaled).coerceIn(-8388608.0, 8388607.0).toInt() else 0)
+      } else {
+        var left = readInt24(input).toDouble() / 8388608.0
+        var right = readInt24(input).toDouble() / 8388608.0
+        for (filter in filters) {
+          val pair = filter.processStereo(left, right)
+          left = pair.first
+          right = pair.second
         }
+        val ls = left * preampGain * 8388608.0
+        val rs = right * preampGain * 8388608.0
+        writeInt24(output, if (ls.isFinite()) Math.rint(ls).coerceIn(-8388608.0, 8388607.0).toInt() else 0)
+        writeInt24(output, if (rs.isFinite()) Math.rint(rs).coerceIn(-8388608.0, 8388607.0).toInt() else 0)
+      }
+    }
+  }
+
+  private fun processAudioBuffer32Bit(input: ByteBuffer, output: ByteBuffer) {
+    val frameCount = (input.remaining() / 4) / channelCount
+    repeat(frameCount) {
+      if (channelCount == 1) {
+        var s = input.getInt().toDouble() / 2147483648.0
+        for (filter in filters) s = filter.processSample(s)
+        val scaled = s * preampGain * 2147483648.0
+        output.putInt(if (scaled.isFinite()) Math.rint(scaled).coerceIn(-2147483648.0, 2147483647.0).toInt() else 0)
+      } else {
+        var left = input.getInt().toDouble() / 2147483648.0
+        var right = input.getInt().toDouble() / 2147483648.0
+        for (filter in filters) {
+          val pair = filter.processStereo(left, right)
+          left = pair.first
+          right = pair.second
+        }
+        val ls = left * preampGain * 2147483648.0
+        val rs = right * preampGain * 2147483648.0
+        output.putInt(if (ls.isFinite()) Math.rint(ls).coerceIn(-2147483648.0, 2147483647.0).toInt() else 0)
+        output.putInt(if (rs.isFinite()) Math.rint(rs).coerceIn(-2147483648.0, 2147483647.0).toInt() else 0)
+      }
+    }
+  }
+
+  private fun processAudioBufferFloat(input: ByteBuffer, output: ByteBuffer) {
+    val frameCount = (input.remaining() / 4) / channelCount
+    repeat(frameCount) {
+      if (channelCount == 1) {
+        var s = input.getFloat().toDouble()
+        for (filter in filters) s = filter.processSample(s)
+        val out = (s * preampGain)
+        output.putFloat(if (out.isFinite()) out.coerceIn(-1.0, 1.0).toFloat() else 0f)
+      } else {
+        var left = input.getFloat().toDouble()
+        var right = input.getFloat().toDouble()
+        for (filter in filters) {
+          val pair = filter.processStereo(left, right)
+          left = pair.first
+          right = pair.second
+        }
+        val lo = left * preampGain
+        val ro = right * preampGain
+        output.putFloat(if (lo.isFinite()) lo.coerceIn(-1.0, 1.0).toFloat() else 0f)
+        output.putFloat(if (ro.isFinite()) ro.coerceIn(-1.0, 1.0).toFloat() else 0f)
       }
     }
   }

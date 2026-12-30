@@ -579,8 +579,63 @@ private fun ThumbnailItem(
 
   val dataSaverEnabled by rememberPreference(key = DataSaverEnabledKey, defaultValue = false)
   val canvasThumbnailAnimationPref by
-    rememberPreference(CanvasThumbnailAnimationKey, defaultValue = false)
-  val canvasThumbnailAnimation = if (dataSaverEnabled) false else canvasThumbnailAnimationPref
+    rememberPreference(CanvasThumbnailAnimationKey, defaultValue = true)
+  val isLowRamDevice = remember(context) {
+    val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+    am?.isLowRamDevice == true
+  }
+  val canvasThumbnailAnimation =
+    if (dataSaverEnabled || isLowRamDevice) false else canvasThumbnailAnimationPref
+
+  // Subtle Apple Music–style Ken Burns breathing motion for album covers while playing.
+  val motionActive =
+    isPlaying && isCurrentItem && !rotatingThumbnail && !isLowRamDevice && !animConfig.reduceMotion && !animConfig.isOff
+  val motionTransition = rememberInfiniteTransition(label = "AppleMotionCover")
+  val coverScale by
+    if (motionActive) {
+      motionTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.075f,
+        animationSpec =
+          infiniteRepeatable(
+            animation = tween(durationMillis = 12_000, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+          ),
+        label = "CoverScale",
+      )
+    } else {
+      remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    }
+  val coverDriftX by
+    if (motionActive) {
+      motionTransition.animateFloat(
+        initialValue = -6f,
+        targetValue = 6f,
+        animationSpec =
+          infiniteRepeatable(
+            animation = tween(durationMillis = 16_000, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+          ),
+        label = "CoverDriftX",
+      )
+    } else {
+      remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    }
+  val coverDriftY by
+    if (motionActive) {
+      motionTransition.animateFloat(
+        initialValue = -4f,
+        targetValue = 4f,
+        animationSpec =
+          infiniteRepeatable(
+            animation = tween(durationMillis = 19_000, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+          ),
+        label = "CoverDriftY",
+      )
+    } else {
+      remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    }
 
   Box(
     modifier =
@@ -671,7 +726,17 @@ private fun ThumbnailItem(
             item.mediaMetadata.artworkUri?.toString()
           }
 
-        ThumbnailImage(artworkUri = artworkUriToUse?.resize(1200, 1200), cropArtwork = cropAlbumArt)
+        Box(
+          modifier =
+            Modifier.fillMaxSize().graphicsLayer {
+              scaleX = coverScale
+              scaleY = coverScale
+              translationX = coverDriftX
+              translationY = coverDriftY
+            },
+        ) {
+          ThumbnailImage(artworkUri = artworkUriToUse?.resize(1200, 1200), cropArtwork = cropAlbumArt)
+        }
       }
 
       val isEpisode =

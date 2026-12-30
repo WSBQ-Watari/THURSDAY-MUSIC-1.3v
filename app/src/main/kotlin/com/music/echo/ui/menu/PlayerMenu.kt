@@ -487,6 +487,13 @@ fun PlayerMenu(
               onClick = {
                 onDismiss()
                 bottomSheetPageState.show {
+                  val menuLyrics by playerConnection.currentLyrics.collectAsState(initial = null)
+                  val shareLines =
+                    remember(menuLyrics?.lyrics) {
+                      echo.music.iad1tya.utils.BestPartHelper.extractShareableLines(
+                        menuLyrics?.lyrics,
+                      )
+                    }
                   SongShareSheet(
                     songTitle = mediaMetadata.title,
                     artistName = mediaMetadata.artists.joinToString(", ") { it.name },
@@ -494,6 +501,7 @@ fun PlayerMenu(
                     thumbnailUrl = mediaMetadata.thumbnailUrl,
                     shareUrl = "https://music.youtube.com/watch?v=${mediaMetadata.id}",
                     durationSeconds = mediaMetadata.duration,
+                    lyricsLines = shareLines,
                     onDismiss = { bottomSheetPageState.dismiss() },
                   )
                 }

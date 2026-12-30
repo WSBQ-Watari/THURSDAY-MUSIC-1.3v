@@ -63,10 +63,12 @@ import echo.music.iad1tya.constants.DeeplFormalityKey
 import echo.music.iad1tya.constants.OpenRouterApiKey
 import echo.music.iad1tya.constants.OpenRouterBaseUrlKey
 import echo.music.iad1tya.constants.OpenRouterModelKey
+import echo.music.iad1tya.constants.PreferredLyricsSourceKey
 import echo.music.iad1tya.constants.TranslateLanguageKey
 import echo.music.iad1tya.constants.TranslateModeKey
 import echo.music.iad1tya.db.entities.LyricsEntity
 import echo.music.iad1tya.db.entities.SongEntity
+import echo.music.iad1tya.lyrics.LyricsProviderRegistry
 import echo.music.iad1tya.lyrics.LyricsTranslationHelper
 import echo.music.iad1tya.models.MediaMetadata
 import echo.music.iad1tya.ui.component.DefaultDialog
@@ -102,11 +104,50 @@ fun LyricsMenu(
     rememberPreference(OpenRouterBaseUrlKey, "https://openrouter.ai/api/v1/chat/completions")
   val openRouterModel by rememberPreference(OpenRouterModelKey, "openrouter/free")
   val deeplFormality by rememberPreference(DeeplFormalityKey, "default")
-
-  val hasApiKey =
-    if (aiProvider == "DeepL") deeplApiKey.isNotBlank() else openRouterApiKey.isNotBlank()
+  var preferredLyricsSource by rememberPreference(PreferredLyricsSourceKey, "AUTO")
+  var showSourcePickerDialog by rememberSaveable { mutableStateOf(false) }
 
   val hasTranslations by LyricsTranslationHelper.hasActiveTranslations.collectAsState()
+
+  if (showSourcePickerDialog) {
+    val sourceOptions = listOf("AUTO") + LyricsProviderRegistry.getDefaultProviderOrder()
+    ListDialog(onDismiss = { showSourcePickerDialog = false }) {
+      itemsIndexed(sourceOptions) { _, sourceId ->
+        val isSelected = preferredLyricsSource.equals(sourceId, ignoreCase = true)
+        val label =
+          if (sourceId == "AUTO") "Auto (Best Synced)"
+          else LyricsProviderRegistry.getDisplayName(sourceId)
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clickable {
+                preferredLyricsSource = sourceId
+                showSourcePickerDialog = false
+                onDismiss()
+                viewModel.refetchLyrics(mediaMetadataProvider(), lyricsProvider())
+              }
+              .padding(horizontal = 20.dp, vertical = 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color =
+              if (isSelected) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+          )
+          if (isSelected) {
+            Icon(
+              painter = painterResource(R.drawable.check),
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+          }
+        }
+      }
+    }
+  }
 
   var showEditDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -410,44 +451,66 @@ fun LyricsMenu(
       Material3MenuGroup(
         items =
           buildList {
-            if (hasApiKey) {
-              add(
-                Material3MenuItemData(
-                  title = { Text(stringResource(R.string.lyrics_translation_menu)) },
-                  icon = {
-                    Icon(
-                      painter = painterResource(R.drawable.translate),
-                      contentDescription = null,
-                    )
-                  },
-                  onClick = {
-                    autoTranslate = !autoTranslate
-                    if (!autoTranslate && hasTranslations) {
-                      lyricsProvider()?.let { lyrics ->
-                        val clearedLyrics = LyricsTranslationHelper.clearTranslations(lyrics)
-                        database.query { upsert(clearedLyrics) }
-                        LyricsTranslationHelper.triggerClearTranslations()
-                      }
+            add(
+              Material3MenuItemData(
+                title = { Text("Lyrics source") },
+                icon = {
+                  Icon(
+                    painter = painterResource(R.drawable.lyrics),
+                    contentDescription = null,
+                  )
+                },
+                onClick = { showSourcePickerDialog = true },
+                trailingContent = {
+                  Text(
+                    text =
+                      if (preferredLyricsSource.equals("AUTO", ignoreCase = true) ||
+                        preferredLyricsSource.isBlank()
+                      ) "Auto"
+                      else LyricsProviderRegistry.getDisplayName(preferredLyricsSource),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                },
+              ),
+            )
+
+            add(
+              Material3MenuItemData(
+                title = { Text(stringResource(R.string.lyrics_translation_menu)) },
+                icon = {
+                  Icon(
+                    painter = painterResource(R.drawable.translate),
+                    contentDescription = null,
+                  )
+                },
+                onClick = {
+                  autoTranslate = !autoTranslate
+                  if (!autoTranslate && hasTranslations) {
+                    lyricsProvider()?.let { lyrics ->
+                      val clearedLyrics = LyricsTranslationHelper.clearTranslations(lyrics)
+                      database.query { upsert(clearedLyrics) }
+                      LyricsTranslationHelper.triggerClearTranslations()
                     }
-                  },
-                  trailingContent = {
-                    Switch(
-                      checked = autoTranslate,
-                      onCheckedChange = { newCheckedState ->
-                        autoTranslate = newCheckedState
-                        if (!newCheckedState && hasTranslations) {
-                          lyricsProvider()?.let { lyrics ->
-                            val clearedLyrics = LyricsTranslationHelper.clearTranslations(lyrics)
-                            database.query { upsert(clearedLyrics) }
-                            LyricsTranslationHelper.triggerClearTranslations()
-                          }
+                  }
+                },
+                trailingContent = {
+                  Switch(
+                    checked = autoTranslate,
+                    onCheckedChange = { newCheckedState ->
+                      autoTranslate = newCheckedState
+                      if (!newCheckedState && hasTranslations) {
+                        lyricsProvider()?.let { lyrics ->
+                          val clearedLyrics = LyricsTranslationHelper.clearTranslations(lyrics)
+                          database.query { upsert(clearedLyrics) }
+                          LyricsTranslationHelper.triggerClearTranslations()
                         }
-                      },
-                    )
-                  },
-                ),
-              )
-            }
+                      }
+                    },
+                  )
+                },
+              ),
+            )
 
             add(
               Material3MenuItemData(

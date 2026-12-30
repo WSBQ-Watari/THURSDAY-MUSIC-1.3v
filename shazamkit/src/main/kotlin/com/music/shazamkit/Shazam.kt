@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,6 +66,13 @@ object Shazam {
   // HTTP Client Configuration
   private val client by lazy {
     HttpClient(OkHttp) {
+      engine {
+        config {
+          connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+          readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+          callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        }
+      }
       install(ContentNegotiation) {
         json(
           Json {
@@ -80,11 +88,11 @@ object Shazam {
 
   private val userAgents =
     listOf(
-      "Dalvik/2.1.0 (Linux; U; Android 5.0.2; VS980 4G Build/LRX22G)",
-      "Dalvik/1.6.0 (Linux; U; Android 4.4.2; SM-T210 Build/KOT49H)",
-      "Dalvik/2.1.0 (Linux; U; Android 5.1.1; SM-P905V Build/LMY47X)",
-      "Dalvik/2.1.0 (Linux; U; Android 6.0.1; SM-G920F Build/MMB29K)",
-      "Dalvik/2.1.0 (Linux; U; Android 5.0; SM-G900F Build/LRX21T)",
+      "Dalvik/2.1.0 (Linux; U; Android 14; Pixel 8 Build/AP1A.240505.005)",
+      "Dalvik/2.1.0 (Linux; U; Android 13; SM-S918B Build/TP1A.220624.014)",
+      "Dalvik/2.1.0 (Linux; U; Android 14; OnePlus 12 Build/UKQ1.230924.001)",
+      "Dalvik/2.1.0 (Linux; U; Android 12; Pixel 6 Build/SD1A.210817.036)",
+      "Dalvik/2.1.0 (Linux; U; Android 13; Xiaomi 13 Build/TKQ1.220905.001)",
     )
 
   private val timezones =
@@ -166,10 +174,16 @@ object Shazam {
   /** Process request queue */
   private suspend fun processQueue() {
     while (true) {
-      val request = requestQueue.poll() ?: break
+      val request =
+        requestMutex.withLock {
+          requestQueue.poll() ?: run {
+            isProcessingQueue = false
+            return
+          }
+        }
 
       while (activeRequests.get() >= MAX_CONCURRENT_REQUESTS) {
-        delay(100)
+        delay(50)
       }
 
       activeRequests.incrementAndGet()
@@ -187,8 +201,6 @@ object Shazam {
 
       enforceRateLimit()
     }
-
-    isProcessingQueue = false
   }
 
   /** Execute recognition request with retry logic */
@@ -210,19 +222,18 @@ object Shazam {
         return Result.success(result)
       } catch (e: Exception) {
         lastException = e
+        val msg = e.message.orEmpty()
+        val retryable =
+          e is java.io.IOException ||
+            msg.contains("429") ||
+            msg.contains("Too many requests", ignoreCase = true) ||
+            msg.contains("temporarily unavailable", ignoreCase = true)
 
-        if (
-          e.message?.contains("429") == true ||
-            e.message?.contains("Too many requests", ignoreCase = true) == true
-        ) {
-          if (attempt < MAX_RETRIES - 1) {
-            val delayTime = calculateBackoffDelay(attempt)
-            delay(delayTime)
-            continue
-          }
-        } else {
-          throw e
+        if (retryable && attempt < MAX_RETRIES - 1) {
+          delay(calculateBackoffDelay(attempt))
+          continue
         }
+        throw e
       }
     }
 
@@ -234,7 +245,8 @@ object Shazam {
     signature: String,
     sampleDurationMs: Long,
   ): RecognitionResult {
-    val timestamp = System.currentTimeMillis() / 1000
+    // Shazam Discovery v5 expects Unix epoch timestamps in milliseconds (matches SongRec/ShazamIO).
+    val timestamp = System.currentTimeMillis()
     val uuid1 = UUID.randomUUID().toString().uppercase()
     val uuid2 = UUID.randomUUID().toString()
 
@@ -400,20 +412,12 @@ object Shazam {
 
   /** Pending request in queue */
   private class PendingRequest(val id: Long, val signature: String, val sampleDurationMs: Long) {
-    private val mutex = Mutex()
-    private var result: Result<RecognitionResult>? = null
-    private var isCompleted = false
+    private val deferred = CompletableDeferred<Result<RecognitionResult>>()
 
-    suspend fun awaitResult(): Result<RecognitionResult> {
-      while (!isCompleted) {
-        delay(50)
-      }
-      return result ?: Result.failure(Exception("Result not received"))
-    }
+    suspend fun awaitResult(): Result<RecognitionResult> = deferred.await()
 
     fun completeWith(result: Result<RecognitionResult>) {
-      this.result = result
-      this.isCompleted = true
+      deferred.complete(result)
     }
   }
 

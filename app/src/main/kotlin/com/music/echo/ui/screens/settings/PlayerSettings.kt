@@ -109,15 +109,15 @@ fun PlayerSettings(
   val (audioQualityCellular, onAudioQualityCellularChange) =
     rememberEnumPreference(
       echo.music.iad1tya.constants.AudioQualityCellularKey,
-      defaultValue = AudioQuality.MEDIUM,
+      defaultValue = AudioQuality.LOSSLESS,
     )
 
   val (crossfadeEnabled, onCrossfadeEnabledChange) =
-    rememberPreference(CrossfadeEnabledKey, defaultValue = false)
+    rememberPreference(CrossfadeEnabledKey, defaultValue = true)
   val (crossfadeDuration, onCrossfadeDurationChange) =
     rememberPreference(CrossfadeDurationKey, defaultValue = 5f)
   val (automixCrossfade, onAutomixCrossfadeChange) =
-    rememberPreference(AutomixCrossfadeKey, defaultValue = false)
+    rememberPreference(AutomixCrossfadeKey, defaultValue = true)
   val (automixDebugOverlay, onAutomixDebugOverlayChange) =
     rememberPreference(AutomixDebugOverlayKey, defaultValue = false)
   val (crossfadeGapless, onCrossfadeGaplessChange) =
@@ -141,7 +141,7 @@ fun PlayerSettings(
     rememberPreference(SkipSilenceInstantKey, defaultValue = false)
   val (varispeed, onVarispeedChange) = rememberPreference(VarispeedKey, defaultValue = false)
   val (audioNormalization, onAudioNormalizationChange) =
-    rememberPreference(AudioNormalizationKey, defaultValue = true)
+    rememberPreference(AudioNormalizationKey, defaultValue = false)
   val (audioLoudnessPreset, onAudioLoudnessPresetChange) =
     rememberEnumPreference(
       echo.music.iad1tya.constants.AudioLoudnessPresetKey,
@@ -150,7 +150,9 @@ fun PlayerSettings(
   var showLoudnessPresetDialog by remember { mutableStateOf(false) }
 
   val (spatialAudio, onSpatialAudioChange) =
-    rememberPreference(echo.music.iad1tya.constants.SpatialAudioKey, defaultValue = false)
+    rememberPreference(echo.music.iad1tya.constants.SpatialAudioKey, defaultValue = true)
+  val (dolbyAtmosEnabled, onDolbyAtmosEnabledChange) =
+    rememberPreference(echo.music.iad1tya.constants.DolbyAtmosEnabledKey, defaultValue = true)
 
   val (audioOffload, onAudioOffloadChange) =
     rememberPreference(key = AudioOffload, defaultValue = false)
@@ -192,9 +194,9 @@ fun PlayerSettings(
   val (disableLoadMoreWhenRepeatAll, onDisableLoadMoreWhenRepeatAllChange) =
     rememberPreference(DisableLoadMoreWhenRepeatAllKey, defaultValue = false)
   val (autoDownloadOnLike, onAutoDownloadOnLikeChange) =
-    rememberPreference(AutoDownloadOnLikeKey, defaultValue = false)
+    rememberPreference(AutoDownloadOnLikeKey, defaultValue = true)
   val (autoDownloadOnListen, onAutoDownloadOnListenChange) =
-    rememberPreference(AutoDownloadOnListenKey, defaultValue = false)
+    rememberPreference(AutoDownloadOnListenKey, defaultValue = true)
   val (autoDownloadLimit, onAutoDownloadLimitChange) =
     rememberPreference(AutoDownloadLimitKey, defaultValue = 25)
   val (downloadOnWifiOnly, onDownloadOnWifiOnlyChange) =
@@ -1067,6 +1069,35 @@ fun PlayerSettings(
                 )
               },
               onClick = { onSpatialAudioChange(!spatialAudio) },
+            ),
+          )
+          add(
+            Material3SettingsItem(
+              isHighlighted = (highlightKey == "Dolby Atmos"),
+              icon = painterResource(R.drawable.graphic_eq),
+              title = { Text("Dolby Atmos (when available)") },
+              description = {
+                Text(
+                  "Requests E-AC-3 JOC / Atmos streams from addons (+6 dB makeup gain). Needs an Atmos-capable addon & device decoder.",
+                )
+              },
+              trailingContent = {
+                Switch(
+                  checked = dolbyAtmosEnabled,
+                  onCheckedChange = onDolbyAtmosEnabledChange,
+                  thumbContent = {
+                    Icon(
+                      painter =
+                        painterResource(
+                          id = if (dolbyAtmosEnabled) R.drawable.check else R.drawable.close,
+                        ),
+                      contentDescription = null,
+                      modifier = Modifier.size(SwitchDefaults.IconSize),
+                    )
+                  },
+                )
+              },
+              onClick = { onDolbyAtmosEnabledChange(!dolbyAtmosEnabled) },
             ),
           )
           add(

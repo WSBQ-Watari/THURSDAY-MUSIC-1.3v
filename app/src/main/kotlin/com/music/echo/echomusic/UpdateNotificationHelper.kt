@@ -18,7 +18,11 @@ object UpdateNotificationHelper {
   private const val CHANNEL_ID = "updates"
   private const val NOTIFICATION_ID = 1001
 
-  fun showUpdateNotification(context: Context, versionName: String) {
+  fun showUpdateNotification(
+    context: Context,
+    versionName: String,
+    targetUrl: String = "https://thursdaymusic.vercel.app",
+  ) {
     val nm = context.getSystemService(NotificationManager::class.java)
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -31,8 +35,9 @@ object UpdateNotificationHelper {
       nm.createNotificationChannel(channel)
     }
 
-    val apkUrl = "https://thursdaymusic.vercel.app"
-    val intent = Intent(Intent.ACTION_VIEW, apkUrl.toUri())
+    val safeUrl = targetUrl.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+      ?: "https://thursdaymusic.vercel.app"
+    val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri())
 
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     val pending = PendingIntent.getActivity(context, NOTIFICATION_ID, intent, flags)

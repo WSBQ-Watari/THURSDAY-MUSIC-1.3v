@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -134,10 +135,12 @@ fun MetroLyricsLine(
   expressiveAccent: Color,
   lyricsTextSize: Float = 34f,
   lyricsLineSpacing: Float = 1.21f,
-  animationStyle: LyricsAnimationStyle = LyricsAnimationStyle.METRO_LYRICS,
+  animationStyle: LyricsAnimationStyle = LyricsAnimationStyle.APPLE_V2,
+  verseIndex: Int = 0,
+  startsNewVerse: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
-  val (romanizeAsMain) = rememberPreference(LyricsRomanizeAsMainKey, false)
+  val (romanizeAsMain) = rememberPreference(LyricsRomanizeAsMainKey, true)
 
   val romanizedTextState by entry.romanizedTextFlow.collectAsState()
   val isRomanizedAvailable = romanizedTextState != null
@@ -208,17 +211,37 @@ fun MetroLyricsLine(
 
   val scale by
     animateFloatAsState(
-      targetValue = if (isActive || !isSynced) 1f else 0.98f,
-      animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+      targetValue = if (isActive || !isSynced) 1.035f else 0.955f,
+      animationSpec =
+        androidx.compose.animation.core.spring(
+          dampingRatio = 0.72f,
+          stiffness = 260f,
+        ),
       label = "lineScale",
     )
 
+  val liftYPx by
+    animateFloatAsState(
+      targetValue = if (isActive && isSynced) -6f else 0f,
+      animationSpec =
+        androidx.compose.animation.core.spring(
+          dampingRatio = 0.75f,
+          stiffness = 240f,
+        ),
+      label = "lineLiftY",
+    )
+
+  // Dynamic per-verse visual rhythm: alternates subtle alignment, spacing, and slight indent
+  // after every verse break when no explicit duet agent tag is present.
+  val verseVariant = if (entry.agent == null && !entry.isBackground && isSynced) verseIndex % 3 else -1
   val agentAlignment =
     when {
       entry.isBackground -> Alignment.CenterHorizontally
       entry.agent == "v1" -> Alignment.Start
       entry.agent == "v2" -> Alignment.End
       entry.agent == "v1000" -> Alignment.CenterHorizontally
+      verseVariant == 1 -> Alignment.CenterHorizontally
+      verseVariant == 2 -> Alignment.End
       else ->
         when (lyricsTextPosition) {
           LyricsPosition.LEFT -> Alignment.Start
@@ -233,6 +256,8 @@ fun MetroLyricsLine(
       entry.agent == "v1" -> TextAlign.Left
       entry.agent == "v2" -> TextAlign.Right
       entry.agent == "v1000" -> TextAlign.Center
+      verseVariant == 1 -> TextAlign.Center
+      verseVariant == 2 -> TextAlign.Right
       else ->
         when (lyricsTextPosition) {
           LyricsPosition.LEFT -> TextAlign.Left
@@ -248,12 +273,17 @@ fun MetroLyricsLine(
       else -> 0f
     }
 
+  val glassConfig = echo.music.iad1tya.ui.component.LocalGlassEffectConfig.current
+  val useActiveGlass = isActive && isSynced && !isSelectionModeActive && glassConfig.globalEnabled
+  val activePillShape = RoundedCornerShape(20.dp)
   val itemModifier =
     modifier
       .fillMaxWidth()
+      .padding(top = if (startsNewVerse) 16.dp else 0.dp)
       .graphicsLayer {
         this.scaleX = scale
         this.scaleY = scale
+        this.translationY = liftYPx
         this.transformOrigin = TransformOrigin(scaleOriginX, 0.5f)
       }
       .then(
@@ -263,14 +293,46 @@ fun MetroLyricsLine(
           Modifier
         },
       )
-      .clip(RoundedCornerShape(10.dp))
+      .padding(horizontal = if (useActiveGlass) 12.dp else 0.dp)
+      .clip(activePillShape)
       .combinedClickable(enabled = true, onClick = onClick, onLongClick = onLongClick)
-      .background(
-        if (isSelected && isSelectionModeActive)
-          MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-        else Color.Transparent,
+      .then(
+        if (useActiveGlass) {
+          Modifier.background(
+              androidx.compose.ui.graphics.Brush.linearGradient(
+                colors =
+                  listOf(
+                    Color.White.copy(alpha = 0.18f),
+                    Color.White.copy(alpha = 0.06f),
+                    expressiveAccent.copy(alpha = 0.12f),
+                  ),
+              ),
+            )
+            .border(
+              width = 1.dp,
+              brush =
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                  colors =
+                    listOf(
+                      Color.White.copy(alpha = 0.42f),
+                      Color.White.copy(alpha = 0.10f),
+                      expressiveAccent.copy(alpha = 0.25f),
+                    ),
+                ),
+              shape = activePillShape,
+            )
+        } else {
+          Modifier.background(
+            if (isSelected && isSelectionModeActive)
+              MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+            else Color.Transparent,
+          )
+        },
       )
-      .padding(horizontal = 24.dp, vertical = (9 * lyricsLineSpacing).dp)
+      .padding(
+        horizontal = if (useActiveGlass) 16.dp else 24.dp,
+        vertical = (if (useActiveGlass) 11f else 9f * lyricsLineSpacing).dp,
+      )
 
   val effectiveTextSize =
     if (isSynced) lyricsTextSize else (lyricsTextSize * 0.88f).coerceAtLeast(24f)
