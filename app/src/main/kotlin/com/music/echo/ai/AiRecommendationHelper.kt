@@ -44,7 +44,12 @@ object AiRecommendationHelper {
       // 1. Gather User Taste
       val topSongs: List<Song> = database.topSongs(20).firstOrNull() ?: emptyList()
       val likedSongs: List<Song> =
-        database.likedSongsByPlayTimeAsc().firstOrNull()?.take(20) ?: emptyList()
+        database
+          .likedSongsByPlayTimeAsc()
+          .firstOrNull()
+          ?.filterNot { it.song.hideFromQuickPicks }
+          ?.sortedByDescending { it.song.totalPlayTime }
+          ?.take(20) ?: emptyList()
 
       if (topSongs.isEmpty() && likedSongs.isEmpty()) {
         onLog?.invoke("Not enough listening history found.")

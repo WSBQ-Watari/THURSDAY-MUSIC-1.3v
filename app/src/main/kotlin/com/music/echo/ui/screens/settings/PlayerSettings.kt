@@ -784,11 +784,7 @@ fun PlayerSettings(
                   checked = automixCrossfade,
                   onCheckedChange = {
                     onAutomixCrossfadeChange(it)
-                    if (it) {
-                      onCrossfadeEnabledChange(true)
-                    } else {
-                      onCrossfadeEnabledChange(false)
-                    }
+                    if (it) onCrossfadeEnabledChange(true)
                   },
                   thumbContent = {
                     Icon(
@@ -805,11 +801,7 @@ fun PlayerSettings(
               onClick = {
                 val newValue = !automixCrossfade
                 onAutomixCrossfadeChange(newValue)
-                if (newValue) {
-                  onCrossfadeEnabledChange(true)
-                } else {
-                  onCrossfadeEnabledChange(false)
-                }
+                if (newValue) onCrossfadeEnabledChange(true)
               },
             ),
           )

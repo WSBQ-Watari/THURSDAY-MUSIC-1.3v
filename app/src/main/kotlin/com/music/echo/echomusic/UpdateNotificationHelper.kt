@@ -22,7 +22,7 @@ object UpdateNotificationHelper {
     context: Context,
     versionName: String,
     targetUrl: String = "https://thursdaymusic.vercel.app",
-  ) {
+  ): Boolean {
     val nm = context.getSystemService(NotificationManager::class.java)
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -35,8 +35,8 @@ object UpdateNotificationHelper {
       nm.createNotificationChannel(channel)
     }
 
-    val safeUrl = targetUrl.takeIf { it.startsWith("https://") || it.startsWith("http://") }
-      ?: "https://thursdaymusic.vercel.app"
+    val safeUrl =
+      targetUrl.takeIf { it.startsWith("https://") } ?: "https://thursdaymusic.vercel.app"
     val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri())
 
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -46,7 +46,7 @@ object UpdateNotificationHelper {
       NotificationCompat.Builder(context, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_launcher_nobg)
         .setContentTitle(context.getString(R.string.update_available_title))
-        .setContentText(versionName)
+        .setContentText("Thursday Music $versionName is available — tap to update.")
         .setContentIntent(pending)
         .setAutoCancel(true)
         .build()
@@ -57,6 +57,8 @@ object UpdateNotificationHelper {
           PackageManager.PERMISSION_GRANTED
     ) {
       NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notif)
+      return true
     }
+    return false
   }
 }

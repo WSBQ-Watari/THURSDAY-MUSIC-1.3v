@@ -77,6 +77,7 @@ import echo.music.dsp.audio.AutomixDuckAudioProcessor
 import echo.music.dsp.audio.CustomEqualizerAudioProcessor
 import echo.music.dsp.audio.ReverbPreset
 import echo.music.dsp.audio.SpatialReverbAudioProcessor
+import echo.music.dsp.audio.DjTransitionAudioProcessor
 import echo.music.dsp.audio.StereoWidenerAudioProcessor
 import echo.music.dsp.controller.DspController
 import echo.music.dsp.data.EQProfileRepository
@@ -96,8 +97,13 @@ import echo.music.iad1tya.constants.CrossfadeEnabledKey
 import echo.music.iad1tya.constants.CrossfadeManualSkipKey
 import echo.music.iad1tya.constants.CrossfadeGaplessKey
 import echo.music.iad1tya.constants.CrossmixLengthKey
+import echo.music.iad1tya.constants.CrossmixStuntsKey
+import echo.music.iad1tya.constants.CrossmixStyleKey
+import echo.music.iad1tya.playback.audio.CamelotWheel
 import echo.music.iad1tya.playback.smart.CrossmixLength
 import echo.music.iad1tya.playback.smart.CrossmixPlanner
+import echo.music.iad1tya.playback.smart.CrossmixSettings
+import echo.music.iad1tya.playback.smart.CrossmixStyle
 import echo.music.iad1tya.constants.DisableLoadMoreWhenRepeatAllKey
 import echo.music.iad1tya.constants.DiscordTokenKey
 import echo.music.iad1tya.constants.DspReverbPresetKey
@@ -335,7 +341,9 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   }
 
   private var automixEnabled = false
+  private var crossmixSettings = CrossmixSettings.Default
   private var activeAutomixPlan: AutomixPlan? = null
+  private var tempoRampJob: Job? = null
 
   /** A secondary player buffered ahead of the trigger so the blend doesn't cold-start. */
   private data class PrebufferedTransition(
@@ -379,9 +387,15 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     val triggerTimeMs: Long,
     val incomingStartMs: Long,
     val tempoRatio: Float,
-    /** Harmonic correction on the incoming track's pitch, capped at ±3 semitones. */
+    /** Harmonic correction on the incoming track's pitch, capped at ±2 semitones. */
     val pitchRatio: Float = 1f,
-    /** DJ blend length: 16 beats of the outgoing track, clamped to sane bounds. */
+    /** Resolved DJ blend style (never AUTO). */
+    val style: CrossmixStyle = CrossmixStyle.BASS_SWAP,
+    val outBpm: Float = 0f,
+    val outCamelot: String? = null,
+    val inCamelot: String? = null,
+    val harmonicScore: Float? = null,
+    /** DJ blend length in milliseconds, influenced by CrossmixLength preset. */
     val overlapMs: Long,
   )
 
@@ -402,6 +416,11 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     val triggerTimeMs: Long? = null,
     val incomingStartMs: Long? = null,
     val tempoRatio: Float? = null,
+    val pitchRatio: Float? = null,
+    val style: String? = null,
+    val outKey: String? = null,
+    val inKey: String? = null,
+    val harmonicScore: Float? = null,
   )
 
   val automixDebugInfo = MutableStateFlow<AutomixDebugInfo?>(null)
@@ -410,8 +429,15 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     object : Player.Listener {
       override fun onPlayerError(error: PlaybackException) {
         Timber.tag(TAG).e(error, "Secondary player error")
-        secondaryPlayer?.stop()
-        secondaryPlayer?.clearMediaItems()
+        secondaryPlayer?.let { failed ->
+          releasePlayerProcessors(failed)
+          runCatching {
+            failed.removeListener(this)
+            failed.stop()
+            failed.clearMediaItems()
+            failed.release()
+          }
+        }
         secondaryPlayer = null
       }
     }
@@ -570,9 +596,24 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
   private val playerSilenceProcessors = HashMap<Player, SilenceDetectorAudioProcessor>()
   private val playerDuckProcessors = HashMap<Player, AutomixDuckAudioProcessor>()
+  private val playerDjProcessors = HashMap<Player, DjTransitionAudioProcessor>()
   private val playerStereoWideners = HashMap<Player, StereoWidenerAudioProcessor>()
+  private val playerSpatialReverbs = HashMap<Player, SpatialReverbAudioProcessor>()
   private val playerEqProcessors = HashMap<Player, CustomEqualizerAudioProcessor>()
   private val playerHapticsProcessors = HashMap<Player, MusicHapticsAudioProcessor>()
+
+  private fun releasePlayerProcessors(target: Player) {
+    playerDuckProcessors.remove(target)?.resetGain()
+    playerDjProcessors.remove(target)?.let {
+      it.emitEnergy = false
+      it.resetEffects()
+    }
+    playerSilenceProcessors.remove(target)
+    playerHapticsProcessors.remove(target)
+    playerStereoWideners.remove(target)?.let { dspController.removeStereoWidener(it) }
+    playerSpatialReverbs.remove(target)?.let { dspController.removeSpatialReverb(it) }
+    playerEqProcessors.remove(target)?.let { dspController.removeAudioProcessor(it) }
+  }
   private val cutoffGuard = PlaybackCutoffGuard()
 
   private val instantSilenceSkipEnabled = MutableStateFlow(false)
@@ -950,6 +991,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       },
     )
     player = createExoPlayer()
+    playerDjProcessors[player]?.emitEnergy = true
     _playerFlow.value = player
     player.addListener(this@MusicService)
     sleepTimer = SleepTimer(scope, player)
@@ -1449,7 +1491,13 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         dataStore.data.map { prefs ->
           val baseDuration = prefs[CrossfadeDurationKey] ?: 5f
           val lengthName = prefs[CrossmixLengthKey] ?: CrossmixLength.MEDIUM.name
-          val length = runCatching { CrossmixLength.valueOf(lengthName) }.getOrDefault(CrossmixLength.MEDIUM)
+          val length =
+            runCatching { CrossmixLength.valueOf(lengthName) }.getOrDefault(CrossmixLength.MEDIUM)
+          val styleName = prefs[CrossmixStyleKey] ?: CrossmixStyle.AUTO.name
+          val style =
+            runCatching { CrossmixStyle.valueOf(styleName) }.getOrDefault(CrossmixStyle.AUTO)
+          val stunts = prefs[CrossmixStuntsKey] ?: true
+          crossmixSettings = CrossmixSettings(length = length, style = style, stunts = stunts)
           Triple(
             prefs[CrossfadeEnabledKey] ?: false,
             CrossmixPlanner.effectiveDurationMs(baseDuration, length) / 1000f,
@@ -2006,6 +2054,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     dspController.addAudioProcessor(eqProcessor)
 
     val duckProcessor = AutomixDuckAudioProcessor()
+    val djProcessor = DjTransitionAudioProcessor()
 
     val silenceProcessor = SilenceDetectorAudioProcessor { handleLongSilenceDetected() }
 
@@ -2039,6 +2088,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       dspController.setReverb(preset, roomSize, wet)
       dspController.setSpatial8d(spatial8d, speed8d, depth8d)
     }
+    dspController.addStereoWidener(stereoWidener)
     dspController.addSpatialReverb(spatialReverb)
 
     val player =
@@ -2049,6 +2099,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
             eqProcessor,
             silenceProcessor,
             duckProcessor,
+            djProcessor,
             stereoWidener,
             spatialReverb,
             hapticsProcessor,
@@ -2082,7 +2133,9 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
     playerSilenceProcessors[player] = silenceProcessor
     playerDuckProcessors[player] = duckProcessor
+    playerDjProcessors[player] = djProcessor
     playerStereoWideners[player] = stereoWidener
+    playerSpatialReverbs[player] = spatialReverb
     playerEqProcessors[player] = eqProcessor
     playerHapticsProcessors[player] = hapticsProcessor
 
@@ -3591,7 +3644,10 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       val wasAutoTransition = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
       val completionRatio =
         if (durationMs > 0L) trackedAccumulatedPlayMs.toFloat() / durationMs else 0f
-      val wasSkip = !wasAutoTransition && completionRatio < 0.85f
+      val wasSkip =
+        reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
+          completionRatio < 0.70f &&
+          !dataStore.get(PauseListenHistoryKey, false)
       val wasFlowBrowse =
         currentQueue is MusicFlowQueue &&
           trackedAccumulatedPlayMs < MusicFlowQueue.BROWSE_SKIP_THRESHOLD_MS
@@ -3604,13 +3660,17 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
             ?: prevItem.mediaMetadata.artist?.toString().orEmpty()
         val artworkUrl = prevMeta?.thumbnailUrl ?: prevItem.mediaMetadata.artworkUri?.toString()
         val videoId = prevItem.mediaId
+        val historyThresholdMs = dataStore.get(HistoryDuration, 30f).toLong() * 1000L
+        // Avoid double-counting playtime if onPlaybackStatsReady will already log >= threshold.
+        val skipListenedMs =
+          if (trackedAccumulatedPlayMs < historyThresholdMs) trackedAccumulatedPlayMs else 0L
         scope.launch(Dispatchers.IO) {
           songPlayStatsRepository.recordSkip(
             title = title,
             artist = artist,
             videoId = videoId,
             artworkUrl = artworkUrl,
-            listenedMs = 0L,
+            listenedMs = skipListenedMs,
           )
         }
       }
@@ -5443,6 +5503,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     eqProcessor: CustomEqualizerAudioProcessor,
     silenceProcessor: SilenceDetectorAudioProcessor,
     duckProcessor: AutomixDuckAudioProcessor,
+    djProcessor: DjTransitionAudioProcessor,
     stereoWidener: StereoWidenerAudioProcessor,
     spatialReverb: SpatialReverbAudioProcessor,
     hapticsProcessor: MusicHapticsAudioProcessor,
@@ -5462,6 +5523,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                   arrayOf(
                     eqProcessor,
                     duckProcessor,
+                    djProcessor,
                     silenceProcessor,
                     stereoWidener,
                     spatialReverb,
@@ -5734,9 +5796,9 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     releaseMediaSessionSafely()
     player.removeListener(this)
     player.removeListener(sleepTimer)
-    playerSilenceProcessors.remove(player)
-    playerStereoWideners.remove(player)
-    playerEqProcessors.remove(player)?.let { dspController.removeAudioProcessor(it) }
+    tempoRampJob?.cancel()
+    tempoRampJob = null
+    releasePlayerProcessors(player)
 
     player.release()
     discordUpdateJob?.cancel()
@@ -6351,8 +6413,14 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
     val periodMs = (60_000f / outBeat.bpm).toDouble()
 
-    // DJ blend: 16 beats of the outgoing track (4 bars), 6-16s bounds.
-    val overlapMs = (16 * periodMs).toLong().coerceIn(6_000L, 16_000L)
+    // Honor CrossmixLength preset while keeping beat-aligned 8/16/24-beat blends in safe bounds.
+    val targetBeats =
+      when (crossmixSettings.length) {
+        CrossmixLength.SHORT -> 8.0
+        CrossmixLength.MEDIUM -> 16.0
+        CrossmixLength.LONG -> 24.0
+      }
+    val overlapMs = (targetBeats * periodMs).toLong().coerceIn(4_000L, 18_000L)
 
     // Dynamic mix-out: start the transition where the song's body ends (outro begins)
     // rather than a fixed distance from the end. Sentinel <= 0 means "no outro found".
@@ -6392,29 +6460,47 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     }
 
     // Fold octave errors, then cap pitch-preserving stretch at ±8%.
-    var tempoRatio = outBeat.bpm / inBeat.bpm
-    while (tempoRatio > 1.5f) tempoRatio /= 2f
-    while (tempoRatio < 0.667f) tempoRatio *= 2f
-    if (tempoRatio !in 0.92f..1.08f) tempoRatio = 1f
+    var rawTempoRatio = outBeat.bpm / inBeat.bpm
+    while (rawTempoRatio > 1.5f) rawTempoRatio /= 2f
+    while (rawTempoRatio < 0.667f) rawTempoRatio *= 2f
+    val bpmMatched = rawTempoRatio in 0.92f..1.08f
+    val tempoRatio = if (bpmMatched) rawTempoRatio else 1f
 
-    // Harmonic correction: compare keys via their relative-major pitch class (a minor
-    // key's relative major sits 3 semitones up), then pitch-shift the incoming track
-    // the minimal circular distance to align. Skip when either key is unknown, when
-    // they already match, or when the shift would be large enough to sound worse than
-    // the clash it's fixing (>3 semitones).
+    // Camelot harmonic matching: compute compatibility and pick minimal natural shift (±2 st).
     var pitchRatio = 1f
     val outKeyClass = outBeat.keyPitchClass
     val inKeyClass = inBeat.keyPitchClass
+    val outMinor = outBeat.keyIsMinor == true
+    val inMinor = inBeat.keyIsMinor == true
+    val outCamelot = outKeyClass?.let { CamelotWheel.formatKey(it, outMinor) }
+    val inCamelot = inKeyClass?.let { CamelotWheel.formatKey(it, inMinor) }
+    val harmonicScore =
+      if (outKeyClass != null && inKeyClass != null) {
+        CamelotWheel.compatibilityScore(outKeyClass, outMinor, inKeyClass, inMinor)
+      } else {
+        null
+      }
     if (outKeyClass != null && inKeyClass != null) {
-      val outEffective = if (outBeat.keyIsMinor == true) (outKeyClass + 3) % 12 else outKeyClass
-      val inEffective = if (inBeat.keyIsMinor == true) (inKeyClass + 3) % 12 else inKeyClass
-      var semitoneShift = (outEffective - inEffective) % 12
-      if (semitoneShift > 6) semitoneShift -= 12
-      if (semitoneShift < -6) semitoneShift += 12
-      if (semitoneShift != 0 && kotlin.math.abs(semitoneShift) <= 3) {
-        pitchRatio = Math.pow(2.0, semitoneShift / 12.0).toFloat()
+      val semitoneShift =
+        CamelotWheel.minimalHarmonicShiftSemitones(outKeyClass, outMinor, inKeyClass, inMinor, 2)
+      if (semitoneShift != 0) {
+        pitchRatio = CamelotWheel.pitchRatioForSemitones(semitoneShift)
       }
     }
+
+    // Choose smart Crossmix style using tempo match, Camelot compatibility, and stunt preference.
+    val resolvedStyle =
+      if (crossmixSettings.style == CrossmixStyle.AUTO) {
+        when {
+          !bpmMatched ->
+            if (crossmixSettings.stunts) CrossmixStyle.TAPE_STOP else CrossmixStyle.ECHO_FADE
+          harmonicScore != null && harmonicScore >= 0.85f -> CrossmixStyle.BASS_SWAP
+          harmonicScore != null && harmonicScore < 0.45f -> CrossmixStyle.FILTER_SWEEP
+          else -> CrossmixStyle.SMOOTH_BLEND
+        }
+      } else {
+        CrossmixPlanner.resolveStyle(crossmixSettings)
+      }
 
     // Dynamic mix-in: skip the incoming track's intro, snapped onto its own 8-beat grid.
     val inPeriodMs = (60_000f / inBeat.bpm).toDouble()
@@ -6432,15 +6518,23 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         incomingStartMs = incomingStart,
         tempoRatio = tempoRatio,
         pitchRatio = pitchRatio,
+        style = resolvedStyle,
+        outBpm = outBeat.bpm,
+        outCamelot = outCamelot,
+        inCamelot = inCamelot,
+        harmonicScore = harmonicScore,
         overlapMs = effectiveOverlapMs,
       )
     Timber.tag(TAG)
       .d(
-        "Automix plan: trigger=%dms incomingStart=%dms tempoRatio=%.3f pitchRatio=%.3f overlap=%dms",
+        "Automix plan: style=%s trigger=%dms incomingStart=%dms tempoRatio=%.3f pitchRatio=%.3f keys=%s->%s overlap=%dms",
+        plan.style.name,
         plan.triggerTimeMs,
         plan.incomingStartMs,
         plan.tempoRatio,
         plan.pitchRatio,
+        plan.outCamelot ?: "?",
+        plan.inCamelot ?: "?",
         plan.overlapMs,
       )
     automixDebugInfo.value =
@@ -6449,6 +6543,11 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         triggerTimeMs = plan.triggerTimeMs,
         incomingStartMs = plan.incomingStartMs,
         tempoRatio = plan.tempoRatio,
+        pitchRatio = plan.pitchRatio,
+        style = plan.style.title,
+        outKey = plan.outCamelot,
+        inKey = plan.inCamelot,
+        harmonicScore = plan.harmonicScore,
       )
     return AutomixPlanResult(plan = plan, pairAnalyzed = true)
   }
@@ -6619,10 +6718,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   private fun releasePrebuffered() {
     val pb = prebuffered ?: return
     prebuffered = null
-    playerDuckProcessors.remove(pb.player)
-    playerSilenceProcessors.remove(pb.player)
-    playerStereoWideners.remove(pb.player)
-    playerEqProcessors.remove(pb.player)?.let { dspController.removeAudioProcessor(it) }
+    releasePlayerProcessors(pb.player)
     try {
       pb.player.removeListener(secondaryPlayerListener)
       pb.player.stop()
@@ -6681,14 +6777,18 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     secPlayer.setMediaItems(items)
 
     secPlayer.seekTo(targetIndex, plan?.incomingStartMs ?: 0)
+    val baseParams =
+      try {
+        player.playbackParameters
+      } catch (e: Exception) {
+        PlaybackParameters.DEFAULT
+      }
     if (plan != null) {
-      val base =
-        try {
-          player.playbackParameters
-        } catch (e: Exception) {
-          PlaybackParameters.DEFAULT
-        }
-      if (base != PlaybackParameters.DEFAULT) secPlayer.playbackParameters = base
+      val matchedSpeed = (baseParams.speed * plan.tempoRatio).coerceIn(0.5f, 2.0f)
+      val matchedPitch = (baseParams.pitch * plan.pitchRatio).coerceIn(0.5f, 2.0f)
+      secPlayer.playbackParameters = PlaybackParameters(matchedSpeed, matchedPitch)
+    } else if (baseParams != PlaybackParameters.DEFAULT) {
+      secPlayer.playbackParameters = baseParams
     }
     secPlayer.volume = 0f
     secPlayer.repeatMode = savedRepeatMode
@@ -6741,16 +6841,20 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       for (i in 0 until itemCount) items.add(player.getMediaItemAt(i))
       secPlayer.setMediaItems(items)
 
-      // Beat-aligned: start the incoming track on its first downbeat.
+      // Beat-aligned: start the incoming track on its first downbeat with BPM/key matching.
       secPlayer.seekTo(targetIndex, plan?.incomingStartMs ?: 0)
+      val baseParams =
+        try {
+          player.playbackParameters
+        } catch (e: Exception) {
+          PlaybackParameters.DEFAULT
+        }
       if (plan != null) {
-        val base =
-          try {
-            player.playbackParameters
-          } catch (e: Exception) {
-            PlaybackParameters.DEFAULT
-          }
-        if (base != PlaybackParameters.DEFAULT) secPlayer.playbackParameters = base
+        val matchedSpeed = (baseParams.speed * plan.tempoRatio).coerceIn(0.5f, 2.0f)
+        val matchedPitch = (baseParams.pitch * plan.pitchRatio).coerceIn(0.5f, 2.0f)
+        secPlayer.playbackParameters = PlaybackParameters(matchedSpeed, matchedPitch)
+      } else if (baseParams != PlaybackParameters.DEFAULT) {
+        secPlayer.playbackParameters = baseParams
       }
       secPlayer.volume = 0f
       secPlayer.repeatMode = savedRepeatMode
@@ -6777,9 +6881,20 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     }
     val nextPlayer = secondaryPlayer ?: return
     val currentPlayer = player
+    tempoRampJob?.cancel()
+    tempoRampJob = null
+
+    val baseParamsAtSwap =
+      try {
+        currentPlayer.playbackParameters
+      } catch (e: Exception) {
+        PlaybackParameters.DEFAULT
+      }
 
     fadingPlayer = currentPlayer
     player = nextPlayer
+    playerDjProcessors[currentPlayer]?.emitEnergy = false
+    playerDjProcessors[nextPlayer]?.emitEnergy = true
     player.playlistMetadata = currentPlayer.playlistMetadata
     player.pauseAtEndOfMediaItems = pauseAtEndOwner != null && pauseAtEndOwner === currentQueue
     _playerFlow.value = player
@@ -6901,34 +7016,41 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
     crossfadeJob = scope.launch {
       val djPlan = activeAutomixPlan
+      val activeStyle = djPlan?.style ?: CrossmixPlanner.resolveStyle(crossmixSettings)
       val duration = djPlan?.overlapMs ?: crossfadeDuration.toLong()
-      // Fine-grained ramp: aim for ~15ms per volume step so each gain increment is
-      // below the threshold of audibility. Coarse steps (the old 100ms) make the fade
-      // a stepped "zipper"/click; at 15ms the ramp sounds continuous. Volume writes are
-      // near-free, so the extra steps cost nothing meaningful.
+      // Fine-grained ramp (~12ms per step) so every gain increment stays smooth and click-free.
       val steps = (duration / 12L).toInt().coerceIn(60, 1000)
       val stepTime = duration / steps
-      val startVolume =
+      val rawStartVolume =
         try {
           fadingPlayer?.volume ?: 1f
         } catch (e: Exception) {
           1f
         }
+      val startVolume = if (rawStartVolume > 0.05f) rawStartVolume else 1f
 
-      // Bass-swap ducking (DJ blend only): hold outgoing groove until the midpoint handoff,
-      // then swap low-end cleanly with zero +3 dB midpoint clipping (LastWave MixCurve style).
       val outDuck = fadingPlayer?.let { playerDuckProcessors[it] }
       val inDuck = playerDuckProcessors[player]
-      val mixShape =
-        if (djPlan != null) {
-          echo.music.iad1tya.playback.crossfade.EqualPowerCurve.MixShape.BASS_SWAP
-        } else {
-          echo.music.iad1tya.playback.crossfade.EqualPowerCurve.MixShape.HOLD_OUTGOING
-        }
+      val outDj = fadingPlayer?.let { playerDjProcessors[it] }
+      val inDj = playerDjProcessors[player]
+      val beatMs =
+        djPlan?.outBpm?.takeIf { it > 0f }?.let { (60_000f / it) } ?: 500f
+      val echoDelayMs = (beatMs * 0.75f).coerceIn(180f, 750f)
 
       fun equalPowerIn(edge0: Float, edge1: Float, x: Float): Float {
         val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
         return echo.music.iad1tya.playback.crossfade.EqualPowerCurve.calculateGains(t).incomingGain
+      }
+      // Wait briefly for the incoming player to finish buffering so we never fade into silence.
+      var readyWait = 0
+      while (
+        player.playbackState == Player.STATE_BUFFERING &&
+          readyWait < 40 &&
+          isActive &&
+          player.playerError == null
+      ) {
+        delay(50)
+        readyWait++
       }
 
       try {
@@ -6954,28 +7076,79 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           }
 
           val progress = (i / steps.toFloat()).coerceIn(0f, 1f)
-          val gains =
-            echo.music.iad1tya.playback.crossfade.EqualPowerCurve.calculateMixGains(
-              progress,
-              shape = mixShape,
-            )
+          val env = CrossmixPlanner.sampleEnvelope(activeStyle, progress)
 
           try {
-            player.volume = startVolume * gains.incomingGain
-            fadingPlayer?.volume = startVolume * gains.outgoingGain
+            player.volume = startVolume * env.incomingGain
+            fadingPlayer?.volume = startVolume * env.outgoingGain
           } catch (e: Exception) {
             break
           }
 
-          if (djPlan != null) {
-            // Club-style bass swap: incoming lows stay tucked until 0.35 and bloom by 0.65;
-            // outgoing lows carry through 0.40 and drop cleanly by 0.72 so two kicks never clash.
-            outDuck?.setMix(equalPowerIn(0.40f, 0.72f, progress))
-            inDuck?.setMix(1f - equalPowerIn(0.35f, 0.65f, progress))
-          } else {
-            // Gentle low-end pocket even on non-analyzed crossfades (Apple Music feel).
-            outDuck?.setMix(equalPowerIn(0.45f, 0.90f, progress) * 0.65f)
-            inDuck?.setMix((1f - equalPowerIn(0.15f, 0.60f, progress)) * 0.65f)
+          when (activeStyle) {
+            CrossmixStyle.BASS_SWAP -> {
+              // Club-style bass swap: incoming lows tuck until 0.35 and bloom by 0.65;
+              // outgoing lows carry through 0.40 and drop cleanly by 0.72 so two kicks never clash.
+              val outLow = (1f - ((progress - 0.40f) / 0.32f).coerceIn(0f, 1f))
+              val inLow = ((progress - 0.35f) / 0.30f).coerceIn(0f, 1f)
+              outDj?.setIsolatorGains(low = outLow, mid = 1f, high = 1f)
+              inDj?.setIsolatorGains(low = inLow, mid = 1f, high = 1f)
+              outDuck?.setMix(equalPowerIn(0.40f, 0.72f, progress))
+              inDuck?.setMix(1f - equalPowerIn(0.35f, 0.65f, progress))
+            }
+            CrossmixStyle.FILTER_SWEEP -> {
+              val outCutoff = 20f * Math.pow(110.0, progress.toDouble()).toFloat()
+              val inCutoff = 420f * Math.pow(47.0, progress.toDouble()).toFloat()
+              outDj?.setFilterSweep(DjTransitionAudioProcessor.SweepMode.HPF, outCutoff, 1.15f)
+              inDj?.setFilterSweep(DjTransitionAudioProcessor.SweepMode.LPF, inCutoff, 0.95f)
+              outDuck?.setMix(env.duckFactor)
+              inDuck?.setMix(env.duckFactor * (1f - progress))
+            }
+            CrossmixStyle.ENERGY_LIFT -> {
+              val outCutoff = 20f * Math.pow(130.0, progress.toDouble()).toFloat()
+              outDj?.setFilterSweep(DjTransitionAudioProcessor.SweepMode.HPF, outCutoff, 1.3f)
+              outDj?.setIsolatorGains(low = (1f - progress).coerceIn(0f, 1f), mid = 1f, high = 1.12f)
+              outDj?.setEcho(wet = 0.24f * progress, delayMs = echoDelayMs * 0.67f, feedback = 0.45f)
+              inDj?.setIsolatorGains(low = equalPowerIn(0f, 0.4f, progress), mid = 1f, high = 1.05f)
+            }
+            CrossmixStyle.CHILL_DROP -> {
+              val outCutoff = 20_000f * Math.pow(0.026, progress.toDouble()).toFloat()
+              val inCutoff = 1_800f * Math.pow(11.1, progress.toDouble()).toFloat()
+              outDj?.setFilterSweep(DjTransitionAudioProcessor.SweepMode.LPF, outCutoff, 0.8f)
+              outDj?.setEcho(wet = 0.26f * progress, delayMs = echoDelayMs, feedback = 0.48f)
+              inDj?.setFilterSweep(DjTransitionAudioProcessor.SweepMode.LPF, inCutoff, 0.72f)
+            }
+            CrossmixStyle.ECHO_FADE -> {
+              val outCutoff = 20f * Math.pow(45.0, progress.toDouble()).toFloat()
+              outDj?.setFilterSweep(DjTransitionAudioProcessor.SweepMode.HPF, outCutoff, 0.85f)
+              outDj?.setEcho(
+                wet = (0.68f * (progress * 1.4f).coerceIn(0f, 1f)),
+                delayMs = echoDelayMs,
+                feedback = 0.56f,
+              )
+              inDj?.resetEffects()
+            }
+            CrossmixStyle.TAPE_STOP -> {
+              val brake = (progress / 0.55f).coerceIn(0f, 1f)
+              val speed = (1f - brake * 0.62f).coerceIn(0.38f, 1f)
+              runCatching {
+                fadingPlayer?.playbackParameters =
+                  PlaybackParameters(baseParamsAtSwap.speed * speed, baseParamsAtSwap.pitch * speed)
+              }
+              outDj?.setEcho(wet = 0.30f * brake, delayMs = echoDelayMs * 0.5f, feedback = 0.42f)
+              inDj?.resetEffects()
+            }
+            CrossmixStyle.AUTO,
+            CrossmixStyle.SMOOTH_BLEND -> {
+              if (djPlan != null) {
+                outDuck?.setMix(equalPowerIn(0.40f, 0.72f, progress))
+                inDuck?.setMix(1f - equalPowerIn(0.35f, 0.65f, progress))
+              } else {
+                // Gentle low-end pocket even on non-analyzed crossfades (Apple Music feel).
+                outDuck?.setMix(equalPowerIn(0.45f, 0.90f, progress) * 0.65f)
+                inDuck?.setMix((1f - equalPowerIn(0.15f, 0.60f, progress)) * 0.65f)
+              }
+            }
           }
 
           delay(stepTime)
@@ -6989,8 +7162,29 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         }
         outDuck?.resetGain()
         inDuck?.resetGain()
+        outDj?.resetEffects()
+        inDj?.resetEffects()
         cleanupCrossfade()
+        val landedPlan = djPlan
         activeAutomixPlan = null
+
+        // Smoothly glide the incoming track's matched BPM/pitch back to natural playback parameters.
+        if (landedPlan != null && (landedPlan.tempoRatio != 1f || landedPlan.pitchRatio != 1f)) {
+          val targetPlayer = player
+          val startSpeed = (baseParamsAtSwap.speed * landedPlan.tempoRatio).coerceIn(0.5f, 2.0f)
+          val startPitch = (baseParamsAtSwap.pitch * landedPlan.pitchRatio).coerceIn(0.5f, 2.0f)
+          tempoRampJob = scope.launch {
+            val rampSteps = 24
+            for (s in 1..rampSteps) {
+              if (!isActive || player !== targetPlayer) break
+              val t = s / rampSteps.toFloat()
+              val sp = startSpeed + (baseParamsAtSwap.speed - startSpeed) * t
+              val pt = startPitch + (baseParamsAtSwap.pitch - startPitch) * t
+              runCatching { targetPlayer.playbackParameters = PlaybackParameters(sp, pt) }
+              delay(150L)
+            }
+          }
+        }
       }
     }
   }
@@ -7003,14 +7197,14 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     } finally {
       fadingLoudnessEnhancer = null
     }
-    fadingPlayer?.let { playerDuckProcessors.remove(it) }
-    fadingPlayer?.let { playerStereoWideners.remove(it) }
-    fadingPlayer?.let {
-      playerEqProcessors.remove(it)?.let { eq -> dspController.removeAudioProcessor(eq) }
+    fadingPlayer?.let { fp ->
+      releasePlayerProcessors(fp)
+      runCatching {
+        fp.stop()
+        fp.clearMediaItems()
+        fp.release()
+      }
     }
-    fadingPlayer?.stop()
-    fadingPlayer?.clearMediaItems()
-    fadingPlayer?.release()
     fadingPlayer = null
     isCrossfading.value = false
     isAutomixing.value = false

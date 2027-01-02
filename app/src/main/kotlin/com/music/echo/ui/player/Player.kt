@@ -592,9 +592,14 @@ fun BottomSheetPlayer(
               .background(Color.Black.copy(alpha = 0.45f))
               .padding(6.dp),
         ) {
-          Text("AUTOMIX  ${dbg.status}", style = mono, color = Color.White)
+          Text(
+            "AUTOMIX  ${dbg.status}" + (dbg.style?.let { "  [$it]" } ?: ""),
+            style = mono,
+            color = Color.White,
+          )
           Text(
             "out: ${dbg.outBpm?.let { "%.1f bpm".format(it) } ?: "—"}" +
+              (dbg.outKey?.let { "  $it" } ?: "") +
               (dbg.outConfidence?.let { "  conf %.2f".format(it) } ?: "") +
               (dbg.outMixOutMs?.takeIf { it > 0 }?.let { "  mixOut ${makeTimeString(it)}" } ?: ""),
             style = mono,
@@ -602,6 +607,7 @@ fun BottomSheetPlayer(
           )
           Text(
             "in:  ${dbg.inBpm?.let { "%.1f bpm".format(it) } ?: "—"}" +
+              (dbg.inKey?.let { "  $it" } ?: "") +
               (dbg.inConfidence?.let { "  conf %.2f".format(it) } ?: "") +
               (dbg.inMixInMs?.takeIf { it > 0 }?.let { "  mixIn ${makeTimeString(it)}" } ?: ""),
             style = mono,
@@ -613,7 +619,8 @@ fun BottomSheetPlayer(
             Text(
               "mix @ ${makeTimeString(dbg.triggerTimeMs)} (in ${remainingS}s)" +
                 (dbg.incomingStartMs?.let { "  from ${makeTimeString(it)}" } ?: "") +
-                (dbg.tempoRatio?.let { "  ×%.3f".format(it) } ?: ""),
+                (dbg.tempoRatio?.let { "  ×%.3f".format(it) } ?: "") +
+                (dbg.harmonicScore?.let { "  harm %.0f%%".format(it * 100f) } ?: ""),
               style = mono,
               color = Color.White.copy(alpha = 0.85f),
             )
@@ -1455,17 +1462,26 @@ fun BottomSheetPlayer(
                   modifier =
                     Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlphaProvider() },
                 ) {
-                  AsyncImage(
-                    model =
-                      ImageRequest.Builder(context)
-                        .data(thumbnailUrl)
-                        .size(128, 128)
-                        .allowHardware(false)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().blur(150.dp),
-                  )
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    AsyncImage(
+                      model =
+                        ImageRequest.Builder(context)
+                          .data(thumbnailUrl)
+                          .size(128, 128)
+                          .allowHardware(false)
+                          .build(),
+                      contentDescription = null,
+                      contentScale = ContentScale.Crop,
+                      modifier = Modifier.fillMaxSize().blur(150.dp),
+                    )
+                  } else {
+                    LivingMeshBackground(
+                      thumbnailUrl = thumbnailUrl,
+                      isPlaying = isPlaying,
+                      animate = enableAmbientPlayerMotion,
+                      modifier = Modifier.fillMaxSize(),
+                    )
+                  }
 
                   val clearArtworkAlpha by
                     animateFloatAsState(
@@ -1473,6 +1489,9 @@ fun BottomSheetPlayer(
                       animationSpec = tween(500),
                       label = "clearArtworkAlpha",
                     )
+
+                  val hasVideoCanvas =
+                    !isEpisode && enableCanvas && canvasArtwork != null && showCanvas
 
                   Box(
                     modifier =
@@ -1498,18 +1517,26 @@ fun BottomSheetPlayer(
                           )
                         },
                   ) {
-                    AsyncImage(
-                      model =
-                        ImageRequest.Builder(context)
-                          .data(thumbnailUrl)
-                          .size(900, 900)
-                          .build(),
-                      contentDescription = null,
-                      contentScale = ContentScale.Crop,
+                    LivingCoverArt(
+                      thumbnailUrl = thumbnailUrl,
+                      isPlaying = isPlaying,
+                      animate = enableAmbientPlayerMotion,
+                      isVideoCanvasActive = hasVideoCanvas,
                       modifier = Modifier.fillMaxSize(),
-                    )
+                    ) {
+                      AsyncImage(
+                        model =
+                          ImageRequest.Builder(context)
+                            .data(thumbnailUrl)
+                            .size(900, 900)
+                            .build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                      )
+                    }
 
-                    if (!isEpisode && enableCanvas && canvasArtwork != null && showCanvas) {
+                    if (hasVideoCanvas) {
                       CanvasArtworkPlayer(
                         primaryUrl = canvasArtwork?.animated,
                         fallbackUrl = canvasArtwork?.videoUrl,
@@ -1536,155 +1563,24 @@ fun BottomSheetPlayer(
           }
           PlayerBackgroundStyle.LIVE_MESH,
           PlayerBackgroundStyle.LIQUID_GLASS -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-              val anchorRotation by
-                if (enableAmbientPlayerMotion) {
-                  val infiniteTransition = rememberInfiniteTransition(label = "liveMeshRotation")
-                  infiniteTransition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = -360f,
-                    animationSpec =
-                      infiniteRepeatable(
-                        animation = tween(80000, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                      ),
-                    label = "anchorRotation",
-                  )
-                } else {
-                  remember { mutableFloatStateOf(0f) }
-                }
-
-              val fastRotation by
-                if (enableAmbientPlayerMotion) {
-                  val infiniteTransition = rememberInfiniteTransition(label = "liveMeshRotationFast")
-                  infiniteTransition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 360f,
-                    animationSpec =
-                      infiniteRepeatable(
-                        animation = tween(40000, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                      ),
-                    label = "fastRotation",
-                  )
-                } else {
-                  remember { mutableFloatStateOf(0f) }
-                }
-
-              val slowRotation by
-                if (enableAmbientPlayerMotion) {
-                  val infiniteTransition = rememberInfiniteTransition(label = "liveMeshRotationSlow")
-                  infiniteTransition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 360f,
-                    animationSpec =
-                      infiniteRepeatable(
-                        animation = tween(60000, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                      ),
-                    label = "slowRotation",
-                  )
-                } else {
-                  remember { mutableFloatStateOf(0f) }
-                }
-
-            AnimatedContent(
-              targetState = backgroundThumbnailUrl,
-              transitionSpec = { fadeIn(tween(1500)).togetherWith(fadeOut(tween(1500))) },
-              label = "liveMeshBackground",
-            ) { thumbnailUrl ->
-              if (thumbnailUrl != null) {
-                Box(
-                  modifier =
-                    Modifier.fillMaxSize()
-                      .graphicsLayer { alpha = backgroundAlphaProvider() }
-                      .graphicsLayer {
-                        scaleX = 1.7f
-                        scaleY = 1.7f
-                      },
-                ) {
-                  val matrix = remember {
-                    val m = ColorMatrix()
-                    m.setToSaturation(1.8f)
-                    m
-                  }
-                  val colorFilter = ColorFilter.colorMatrix(matrix)
-
-                  AsyncImage(
-                    model =
-                      ImageRequest.Builder(context)
-                        .data(thumbnailUrl)
-                        .size(128, 128)
-                        .allowHardware(false)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = colorFilter,
-                    modifier =
-                      Modifier.fillMaxSize().blur(100.dp).graphicsLayer {
-                        rotationZ = anchorRotation
-                      },
-                  )
-
-                  AsyncImage(
-                    model =
-                      ImageRequest.Builder(context)
-                        .data(thumbnailUrl)
-                        .size(128, 128)
-                        .allowHardware(false)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = colorFilter,
-                    alignment = Alignment.TopStart,
-                    modifier =
-                      Modifier.fillMaxSize().blur(120.dp).graphicsLayer {
-                        rotationZ = fastRotation
-                        alpha = 0.6f
-                      },
-                  )
-
-                  AsyncImage(
-                    model =
-                      ImageRequest.Builder(context)
-                        .data(thumbnailUrl)
-                        .size(128, 128)
-                        .allowHardware(false)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = colorFilter,
-                    alignment = Alignment.BottomEnd,
-                    modifier =
-                      Modifier.fillMaxSize().blur(120.dp).graphicsLayer {
-                        rotationZ = slowRotation
-                        alpha = 0.5f
-                      },
-                  )
-
-                  Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.2f)))
-                  Box(
-                    modifier =
-                      Modifier.fillMaxSize()
-                        .background(
-                          Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.25f)),
-                          ),
-                        ),
-                  )
-                }
-              }
-            }
-            } else {
-              val fallbackColors =
-                gradientColors.takeIf { it.size >= 2 }
-                  ?: listOf(MaterialTheme.colorScheme.surfaceContainer, Color.Black)
+            Box(
+              modifier =
+                Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlphaProvider() },
+            ) {
+              LivingMeshBackground(
+                thumbnailUrl = backgroundThumbnailUrl,
+                isPlaying = isPlaying,
+                animate = enableAmbientPlayerMotion,
+                modifier = Modifier.fillMaxSize(),
+              )
               Box(
                 modifier =
                   Modifier.fillMaxSize()
-                    .graphicsLayer { alpha = backgroundAlphaProvider() }
-                    .background(Brush.verticalGradient(fallbackColors))
-                    .background(Color.Black.copy(alpha = 0.35f)),
+                    .background(
+                      Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.12f), Color.Black.copy(alpha = 0.34f)),
+                      ),
+                    ),
               )
             }
           }

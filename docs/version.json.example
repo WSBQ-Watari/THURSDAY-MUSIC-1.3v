@@ -1,0 +1,33 @@
+{
+  "version": "1.3.4",
+  "release_date": "2027-01-03",
+  "size": "43 MB",
+  "apk_url": "https://github.com/WSBQ-Watari/THURSDAY-MUSIC-1.3v/releases/download/v1.3.4/ThursdayMusic-v1.3.4-arm64-gms-release.apk",
+  "image_url": "",
+  "description": "Upgrade to Thursday Music 1.3.4 for next-gen DJ Automix, living animated covers, realistic Liquid Glass, upgraded recommendations, and persistent dynamic themes.",
+  "changelog": [
+    {
+      "title": "Audio & DJ Mix",
+      "items": [
+        "Added DjTransitionAudioProcessor: 3-band DJ isolator EQ, resonant HPF/LPF sweeps, BPM-synced stereo echo fade, and live bass/beat energy tap.",
+        "Added Camelot Wheel harmonic key matching with live BPM/pitch glide-back post-handoff.",
+        "Wired all 8 Crossmix transition styles including Tape Stop."
+      ]
+    },
+    {
+      "title": "Visuals & Theme",
+      "items": [
+        "Upgraded AGSL fluid mesh shader with moving volumetric spotlights, subtle hue breathing, and beat-reactive lighting.",
+        "Refined Liquid Glass with stronger refraction, specular bevel highlight, and crystalline Fresnel rim.",
+        "Fixed Dynamic Theme so it stays on the last played song's colors when paused, stopped, or relaunched."
+      ]
+    },
+    {
+      "title": "Recommendations & Updates",
+      "items": [
+        "Calibrated recommendation scoring with exponential decay, Bayesian completion affinity, Camelot/BPM flow, diversity spacing, and cold-start fallback.",
+        "Enabled live HTTPS update checking (version.json + GitHub Releases fallback) with once-per-version notifications."
+      ]
+    }
+  ]
+}

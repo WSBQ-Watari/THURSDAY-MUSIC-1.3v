@@ -23,6 +23,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -36,6 +39,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import java.util.Locale
 import okhttp3.OkHttpClient
 
+private val sharedArtistVideoClient: OkHttpClient by lazy { OkHttpClient.Builder().build() }
+
 @Composable
 fun ArtistVideo(
   videoUrl: String,
@@ -44,18 +49,33 @@ fun ArtistVideo(
   onReadyChange: (Boolean) -> Unit = {},
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   var isVideoReady by remember(videoUrl) { mutableStateOf(false) }
+  var lifecycleResumed by remember(lifecycleOwner) {
+    mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+  }
 
-  val okHttpClient = remember { OkHttpClient.Builder().build() }
-  val mediaSourceFactory =
-    remember(okHttpClient) {
-      DefaultMediaSourceFactory(
-        DefaultDataSource.Factory(
-          context,
-          OkHttpDataSource.Factory(okHttpClient),
-        ),
-      )
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> lifecycleResumed = true
+        Lifecycle.Event.ON_PAUSE,
+        Lifecycle.Event.ON_STOP -> lifecycleResumed = false
+        else -> Unit
+      }
     }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  val mediaSourceFactory = remember {
+    DefaultMediaSourceFactory(
+      DefaultDataSource.Factory(
+        context,
+        OkHttpDataSource.Factory(sharedArtistVideoClient),
+      ),
+    )
+  }
   val exoPlayer =
     remember(videoUrl) {
       ExoPlayer.Builder(context).setMediaSourceFactory(mediaSourceFactory).build().apply {
@@ -68,9 +88,11 @@ fun ArtistVideo(
         )
         volume = 0f
         repeatMode = Player.REPEAT_MODE_ONE
-        playWhenReady = true
+        playWhenReady = lifecycleResumed
       }
     }
+
+  LaunchedEffect(exoPlayer, lifecycleResumed) { exoPlayer.playWhenReady = lifecycleResumed }
 
   DisposableEffect(exoPlayer, videoUrl) {
     val listener =
@@ -98,7 +120,7 @@ fun ArtistVideo(
     isVideoReady = false
     exoPlayer.setMediaItem(mediaItem)
     exoPlayer.prepare()
-    exoPlayer.playWhenReady = true
+    exoPlayer.playWhenReady = lifecycleResumed
   }
 
   DisposableEffect(exoPlayer) { onDispose { exoPlayer.release() } }
@@ -112,8 +134,6 @@ fun ArtistVideo(
 
   LaunchedEffect(isVideoReady) { onReadyChange(isVideoReady) }
 
-  // Nothing to see or tap until the video shows: a grey square stood next to the artist's name
-  // when the video was slow or never played, and tapping it started a song.
   Box(
     modifier =
       modifier
@@ -140,8 +160,6 @@ fun ArtistVideo(
           setBackgroundColor(android.graphics.Color.TRANSPARENT)
         }
       },
-      // On every new player, not only the first: when the video changed, the new player drew
-      // nowhere and the video never showed.
       update = { layout ->
         if (layout.tag !== exoPlayer) {
           layout.tag = exoPlayer

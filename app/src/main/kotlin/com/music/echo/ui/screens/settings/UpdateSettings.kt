@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -34,6 +37,8 @@ import androidx.navigation.NavController
 import echo.music.iad1tya.BuildConfig
 import echo.music.iad1tya.LocalPlayerAwareWindowInsets
 import echo.music.iad1tya.R
+import echo.music.iad1tya.constants.EnableMoodNotificationsKey
+import echo.music.iad1tya.constants.EnableWeatherMoodNotificationsKey
 import echo.music.iad1tya.echomusic.component.UpdateInfoDialog
 import echo.music.iad1tya.echomusic.updater.autoClearOldApks
 import echo.music.iad1tya.echomusic.updater.getAutoUpdateCheckSetting
@@ -41,6 +46,8 @@ import echo.music.iad1tya.echomusic.updater.getBetaUpdatesSetting
 import echo.music.iad1tya.echomusic.updater.getDownloadedApkCount
 import echo.music.iad1tya.echomusic.updater.getUpdateAvailableState
 import echo.music.iad1tya.echomusic.updater.getUpdateNotificationsSetting
+import echo.music.iad1tya.echomusic.updater.saveUpdateNotificationsSetting
+import echo.music.iad1tya.utils.rememberPreference
 import echo.music.iad1tya.ui.component.IconButton
 import echo.music.iad1tya.ui.component.Material3SettingsGroup
 import echo.music.iad1tya.ui.component.Material3SettingsItem
@@ -71,6 +78,10 @@ fun UpdateSettings(
   var updateNotificationsEnabled by remember {
     mutableStateOf(getUpdateNotificationsSetting(context))
   }
+  val (moodNotificationsEnabled, onMoodNotificationsChange) =
+    rememberPreference(EnableMoodNotificationsKey, defaultValue = true)
+  val (weatherMoodEnabled, onWeatherMoodChange) =
+    rememberPreference(EnableWeatherMoodNotificationsKey, defaultValue = true)
   var betaUpdatesEnabled by remember { mutableStateOf(getBetaUpdatesSetting(context)) }
   val isUpdateAvailable = getUpdateAvailableState(context) && autoUpdateEnabled
   var apkCount by remember { mutableStateOf(getDownloadedApkCount(context)) }
@@ -134,6 +145,96 @@ fun UpdateSettings(
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
     )
+
+    Material3SettingsGroup(
+      scrollState = scrollState,
+      title = "Notifications",
+      items =
+        listOf(
+          Material3SettingsItem(
+            icon = painterResource(R.drawable.notification),
+            title = { Text(stringResource(R.string.update_notifications)) },
+            description = { Text(stringResource(R.string.update_notifications_subtitle)) },
+            trailingContent = {
+              Switch(
+                checked = updateNotificationsEnabled,
+                onCheckedChange = { enabled ->
+                  updateNotificationsEnabled = enabled
+                  saveUpdateNotificationsSetting(context, enabled)
+                },
+                thumbContent = {
+                  Icon(
+                    painter =
+                      painterResource(
+                        id = if (updateNotificationsEnabled) R.drawable.check else R.drawable.close,
+                      ),
+                    contentDescription = null,
+                    modifier = Modifier.size(SwitchDefaults.IconSize),
+                  )
+                },
+              )
+            },
+            onClick = {
+              val next = !updateNotificationsEnabled
+              updateNotificationsEnabled = next
+              saveUpdateNotificationsSetting(context, next)
+            },
+          ),
+          Material3SettingsItem(
+            icon = painterResource(R.drawable.sparks),
+            title = { Text("Smart Mood Reminders") },
+            description = {
+              Text("Playful time- and day-based music nudges (Hinglish in India, localized elsewhere)")
+            },
+            trailingContent = {
+              Switch(
+                checked = moodNotificationsEnabled,
+                onCheckedChange = onMoodNotificationsChange,
+                thumbContent = {
+                  Icon(
+                    painter =
+                      painterResource(
+                        id = if (moodNotificationsEnabled) R.drawable.check else R.drawable.close,
+                      ),
+                    contentDescription = null,
+                    modifier = Modifier.size(SwitchDefaults.IconSize),
+                  )
+                },
+              )
+            },
+            onClick = { onMoodNotificationsChange(!moodNotificationsEnabled) },
+          ),
+          Material3SettingsItem(
+            icon = painterResource(R.drawable.cloud),
+            title = { Text("Weather-Aware Vibes") },
+            description = {
+              Text("Adds rain, heat & winter vibes using Open-Meteo only if location permission is already granted")
+            },
+            trailingContent = {
+              Switch(
+                checked = weatherMoodEnabled,
+                onCheckedChange = onWeatherMoodChange,
+                enabled = moodNotificationsEnabled,
+                thumbContent = {
+                  Icon(
+                    painter =
+                      painterResource(
+                        id = if (weatherMoodEnabled) R.drawable.check else R.drawable.close,
+                      ),
+                    contentDescription = null,
+                    modifier = Modifier.size(SwitchDefaults.IconSize),
+                  )
+                },
+              )
+            },
+            onClick = {
+              if (moodNotificationsEnabled) onWeatherMoodChange(!weatherMoodEnabled)
+            },
+          ),
+        ),
+    )
+
+    Spacer(modifier = Modifier.height(16.dp))
 
     releaseNotes?.let { notes ->
       echo.music.iad1tya.ui.component.PreferenceGroupTitle(title = "What's New")

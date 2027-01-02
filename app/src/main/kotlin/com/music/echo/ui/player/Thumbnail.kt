@@ -725,15 +725,15 @@ private fun ThumbnailItem(
           } else {
             item.mediaMetadata.artworkUri?.toString()
           }
+        val livingAnimate =
+          item.mediaId == currentMediaId && !rotatingThumbnail && isPlaying
 
-        Box(
-          modifier =
-            Modifier.fillMaxSize().graphicsLayer {
-              scaleX = coverScale
-              scaleY = coverScale
-              translationX = coverDriftX
-              translationY = coverDriftY
-            },
+        LivingCoverArt(
+          thumbnailUrl = artworkUriToUse,
+          isPlaying = isPlaying,
+          animate = livingAnimate,
+          isVideoCanvasActive = false,
+          modifier = Modifier.fillMaxSize(),
         ) {
           ThumbnailImage(artworkUri = artworkUriToUse?.resize(1200, 1200), cropArtwork = cropAlbumArt)
         }

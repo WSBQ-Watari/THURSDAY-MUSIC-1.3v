@@ -12,9 +12,16 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 
 const val SIMILAR_TRACK_BONUS = 2.0f
@@ -50,12 +57,15 @@ constructor(
 ) : LocalTasteEngine(songPlayStatsDao, recommendationExclusionDao, database) {
   var allowNullDatabaseForTesting: Boolean = false
 
+  private val _lastReasons = MutableStateFlow<Map<String, RecommendationReason>>(emptyMap())
+  /** Transparent "Why this track?" metadata for the most recently generated mix. */
+  val lastReasons: StateFlow<Map<String, RecommendationReason>> = _lastReasons.asStateFlow()
+
   override suspend fun generate(count: Int): Result<String> =
     withContext(Dispatchers.IO) {
       try {
         val exclusions = recommendationExclusionDao.getAll().map { it.trackKey }.toSet()
         val timeOfDay = currentTimeOfDay()
-
         val now = System.currentTimeMillis()
         val thirtyDaysAgo = now - 30L * 86_400_000L
 
@@ -64,12 +74,6 @@ constructor(
             songPlayStatsDao.recentlyPlayed(limit = 20)
           }
 
-        if (recentStats.isEmpty()) {
-          return@withContext Result.failure(
-            IllegalStateException("No listening history available yet"),
-          )
-        }
-
         val likedSongs = database?.likedSongsByRowIdAsc()?.firstOrNull().orEmpty()
         val likedKeys =
           likedSongs
@@ -77,11 +81,54 @@ constructor(
               trackKeyOf(song.song.title, song.artists.joinToString(", ") { it.name })
             }
             .toSet()
+        val hiddenSongIds =
+          likedSongs.filter { it.song.hideFromQuickPicks }.map { it.song.id }.toSet()
+
+        // Cold-start fallback when song_play_stats is empty: bootstrap from liked songs / YT home.
+        if (recentStats.isEmpty()) {
+          val coldCandidates = buildColdStartCandidates(likedSongs.map { it.song.id }, exclusions)
+          if (coldCandidates.isEmpty()) {
+            return@withContext Result.failure(
+              IllegalStateException("No listening history available yet"),
+            )
+          }
+          val scoredCold =
+            coldCandidates.map {
+              RecommendationScorer.scoreCandidate(
+                song = it,
+                localStats = null,
+                isLiked = false,
+                isFromYouTubeRelated = true,
+                nowMs = now,
+                timeOfDay = timeOfDay,
+              )
+            }
+          val picked = RecommendationScorer.rerankWithDiversity(scoredCold, count)
+          if (picked.isEmpty()) {
+            return@withContext Result.failure(
+              IllegalStateException("No listening history available yet"),
+            )
+          }
+          val playlistId = "local_taste_daily_mix"
+          if (database == null && !allowNullDatabaseForTesting) {
+            return@withContext Result.failure(
+              IllegalStateException("Database not available to persist playlist"),
+            )
+          }
+          _lastReasons.value =
+            picked.associate {
+              it.song.id to RecommendationReason(it.song.id, it.reason, it.isDiscovery)
+            }
+          persistPlaylist(playlistId, "Taste Mix (Starter)", picked.map { it.song })
+          return@withContext Result.success(playlistId)
+        }
 
         val eligibleSeeds =
           recentStats
             .filter { it.trackKey !in exclusions && applyCandidateFilter(it) }
-            .sortedByDescending { scoreStats(it, likedKeys, timeOfDay) }
+            .sortedByDescending {
+              RecommendationScorer.scoreLocalTrack(it, it.trackKey in likedKeys, now, timeOfDay)
+            }
 
         if (eligibleSeeds.isEmpty()) {
           return@withContext Result.failure(
@@ -89,103 +136,160 @@ constructor(
           )
         }
 
-        // 1. Fetch taste profile (cached 1hr) and top genres
+        // Load audio context (BPM + Camelot key) for the top seed when cached in Room.
+        val topSeedAudio =
+          eligibleSeeds.firstOrNull()?.videoId?.let { vid ->
+            runCatching {
+              database?.beatInfo(vid)?.let { info ->
+                if (info.confidence >= 0.3f) {
+                  AudioMatchContext(
+                    bpm = info.bpm.takeIf { it > 0f },
+                    keyPitchClass = info.keyPitchClass,
+                    keyIsMinor = info.keyIsMinor,
+                  )
+                } else {
+                  null
+                }
+              }
+            }
+              .getOrNull()
+          }
+
+        // 1. Fetch taste profile (cached 1hr) and normalized top genres.
         val tasteProfile = runCatching { tasteProfileProvider.get() }.getOrNull()
-        val userTopGenres = mutableSetOf<String>()
-        tasteProfile?.topGenres?.forEach { userTopGenres.add(it.lowercase()) }
+        val userGenreWeights = mutableMapOf<String, Float>()
+        tasteProfile?.topGenres?.forEachIndexed { idx, g ->
+          val norm = ((tasteProfile.topGenres.size - idx).toFloat() / tasteProfile.topGenres.size)
+          val k = g.trim().lowercase()
+          userGenreWeights[k] = maxOf(userGenreWeights[k] ?: 0f, norm)
+        }
         genresRepository?.let { repo ->
           runCatching {
-            repo.topGenres(15).forEach { userTopGenres.add(it.genre.lowercase()) }
+            repo.topGenres(15).forEach { gw ->
+              val k = gw.genre.trim().lowercase()
+              userGenreWeights[k] = maxOf(userGenreWeights[k] ?: 0f, gw.weight.coerceIn(0f, 1f))
+            }
           }
         }
 
-        // 2. Fetch external signals from Last.fm in parallel with seed expansion
+        // 2. Fetch Last.fm external signals in parallel, keeping actual match scores!
         val topSeeds = eligibleSeeds.take(3)
-        val similarTrackKeys = mutableSetOf<String>()
-        val similarArtistNames = mutableSetOf<String>()
+        val similarTrackMatch = mutableMapOf<String, Float>()
+        val similarArtistMatch = mutableMapOf<String, Float>()
         val externalCandidates = mutableListOf<SongItem>()
+        val ytSearchLimiter = Semaphore(4)
 
         try {
           coroutineScope {
-            val externalJobs = topSeeds.map { seed ->
-              async {
-                val similarTracksRes = lastFmTasteApi.getSimilarTracks(seed.artist, seed.title)
-                val similarArtistsRes = lastFmTasteApi.getSimilarArtists(seed.artist)
-                seed to
-                  Pair(
-                    similarTracksRes.getOrNull().orEmpty(),
-                    similarArtistsRes.getOrNull().orEmpty(),
-                  )
-              }
-            }
-            val results = externalJobs.map { it.await() }
-            for ((_, pair) in results) {
-              val (tracks, artists) = pair
+            val externalResults =
+              topSeeds
+                .map { seed ->
+                  async {
+                    val tracksRes = lastFmTasteApi.getSimilarTracks(seed.artist, seed.title)
+                    val artistsRes = lastFmTasteApi.getSimilarArtists(seed.artist)
+                    Triple(
+                      seed,
+                      tracksRes.getOrNull().orEmpty(),
+                      artistsRes.getOrNull().orEmpty(),
+                    )
+                  }
+                }
+                .awaitAll()
+
+            val tracksToResolve = mutableListOf<Pair<String, String>>()
+            val seenResolveKeys = mutableSetOf<String>()
+            for ((_, tracks, artists) in externalResults) {
               for (t in tracks) {
-                similarTrackKeys.add(trackKeyOf(t.name, t.artist))
+                val key = trackKeyOf(t.name, t.artist)
+                val match = (t.match ?: 0.5).toFloat().coerceIn(0f, 1f)
+                similarTrackMatch[key] = maxOf(similarTrackMatch[key] ?: 0f, match)
               }
               for (a in artists) {
-                similarArtistNames.add(a.name.trim().lowercase())
+                val name = a.name.trim().lowercase()
+                val match = (a.match ?: 0.5).toFloat().coerceIn(0f, 1f)
+                similarArtistMatch[name] = maxOf(similarArtistMatch[name] ?: 0f, match)
               }
-
-              // Resolve top similar tracks on YouTube if not already excluded
-              for (track in tracks.take(5)) {
+              for (track in tracks.sortedByDescending { it.match ?: 0.0 }.take(5)) {
                 val key = trackKeyOf(track.name, track.artist)
-                if (key in exclusions) continue
-
-                // Search YouTube Music for playable item
-                val searchResult = runCatching {
-                  YouTube.search(
-                      query = "${track.artist} ${track.name}",
-                      filter = YouTube.SearchFilter.FILTER_SONG,
-                    )
-                    .getOrNull()
-                }
-                  .getOrNull()
-
-                val songItem = searchResult?.items?.filterIsInstance<SongItem>()?.firstOrNull()
-                if (songItem != null) {
-                  externalCandidates.add(songItem)
+                if (key !in exclusions && seenResolveKeys.add(key)) {
+                  tracksToResolve.add(track.artist to track.name)
                 }
               }
             }
+
+            val resolved =
+              tracksToResolve
+                .take(12)
+                .map { (artist, name) ->
+                  async {
+                    ytSearchLimiter.withPermit {
+                      withTimeoutOrNull(4000L) {
+                        runCatching {
+                          YouTube.search(
+                              query = "$artist $name",
+                              filter = YouTube.SearchFilter.FILTER_SONG,
+                            )
+                            .getOrNull()
+                            ?.items
+                            ?.filterIsInstance<SongItem>()
+                            ?.firstOrNull()
+                        }
+                          .getOrNull()
+                      }
+                    }
+                  }
+                }
+                .awaitAll()
+                .filterNotNull()
+            externalCandidates.addAll(resolved)
           }
         } catch (e: Exception) {
-          Timber.d(e, "External signal expansion failed, falling back to local seeds")
+          Timber.d(e, "External signal expansion failed, continuing with local seeds")
         }
 
-        // 3. Local YouTube related tracks expansion (Slice 1 path)
+        // 3. Local YouTube related expansion in parallel across top 5 seeds.
         val seedVideoIds = eligibleSeeds.mapNotNull { it.videoId }.distinct().take(5)
+        val localCandidateIds = mutableSetOf<String>()
         val localCandidates = mutableListOf<SongItem>()
 
-        for (videoId in seedVideoIds) {
-          val nextResult = runCatching {
-            YouTube.next(WatchEndpoint(videoId = videoId)).getOrNull()
-          }
-            .getOrNull()
-
-          nextResult?.items?.filterIsInstance<SongItem>()?.let { localCandidates.addAll(it) }
-
-          nextResult?.relatedEndpoint?.let { endpoint ->
-            runCatching {
-              YouTube.related(endpoint).getOrNull()?.songs
+        coroutineScope {
+          val fetched =
+            seedVideoIds
+              .map { videoId ->
+                async {
+                  withTimeoutOrNull(5000L) {
+                    val items = mutableListOf<SongItem>()
+                    val nextResult =
+                      runCatching { YouTube.next(WatchEndpoint(videoId = videoId)).getOrNull() }
+                        .getOrNull()
+                    nextResult?.items?.filterIsInstance<SongItem>()?.let { items.addAll(it) }
+                    nextResult?.relatedEndpoint?.let { endpoint ->
+                      runCatching { YouTube.related(endpoint).getOrNull()?.songs }
+                        .getOrNull()
+                        ?.let { items.addAll(it) }
+                    }
+                    items
+                  }
+                    .orEmpty()
+                }
+              }
+              .awaitAll()
+          for (list in fetched) {
+            for (s in list) {
+              localCandidateIds.add(s.id)
+              localCandidates.add(s)
             }
-              .getOrNull()
-              ?.let { localCandidates.addAll(it) }
           }
         }
 
-        // 4. Merge candidates and calculate composite scores
-        data class CandidateWithScore(val song: SongItem, val score: Float)
-        val seenKeys = mutableSetOf<String>()
-        seenKeys.addAll(exclusions)
-
-        // Cap combined candidates before scoring (e.g. count * 3)
-        val maxCandidatesToScore = (count * 3).coerceAtLeast(30)
+        // 4. Interleave external & local candidates BEFORE capping so neither starves the other.
+        val seenKeys = exclusions.toMutableSet()
+        val maxCandidatesToScore = (count * 4).coerceAtLeast(40)
         val combinedCandidates =
-          (externalCandidates + localCandidates)
+          RecommendationScorer.interleaveCandidates(externalCandidates, localCandidates)
             .distinctBy { it.id }
             .filter { songItem ->
+              if (songItem.id in hiddenSongIds) return@filter false
               val artistName = songItem.artists.joinToString(", ") { it.name }.trim()
               val key = trackKeyOf(songItem.title, artistName)
               if (key in seenKeys) false
@@ -196,36 +300,32 @@ constructor(
             }
             .take(maxCandidatesToScore)
 
-        // Batch Room stats lookups instead of calling find for each candidate
-        val candidateKeys = combinedCandidates.map { songItem ->
-          val artistName = songItem.artists.joinToString(", ") { it.name }.trim()
-          trackKeyOf(songItem.title, artistName)
-        }
+        val candidateKeys =
+          combinedCandidates.map { songItem ->
+            trackKeyOf(songItem.title, songItem.artists.joinToString(", ") { it.name }.trim())
+          }
         val statsByKey: Map<String, SongPlayStatsEntity> =
           songPlayStatsDao.findByKeys(candidateKeys).associateBy { it.trackKey }
 
-        // Resolve genres once per distinct artist in parallel within a timeout
+        // Resolve candidate artist genres once per distinct normalized lead artist.
         val distinctArtists =
           combinedCandidates
-            .mapNotNull { it.artists.firstOrNull()?.name?.trim()?.takeIf { a -> a.isNotBlank() } }
+            .flatMap { splitArtistNames(it.artists.joinToString(", ") { a -> a.name }).take(1) }
             .distinct()
 
         val genresByArtist: Map<String, List<String>> =
           if (genresRepository != null && distinctArtists.isNotEmpty()) {
-            kotlinx.coroutines.withTimeoutOrNull(2000L) {
+            withTimeoutOrNull(2500L) {
               coroutineScope {
                 distinctArtists
                   .map { artist ->
                     async {
-                      val dummyKey = "track|${artist.lowercase()}"
-                      val genres = runCatching {
-                        genresRepository.genresForTrack(dummyKey)
-                      }
-                        .getOrDefault(emptyList())
-                      artist.lowercase() to genres
+                      artist to
+                        runCatching { genresRepository.genresForArtist(artist) }
+                          .getOrDefault(emptyList())
                     }
                   }
-                  .map { it.await() }
+                  .awaitAll()
                   .toMap()
               }
             } ?: emptyMap()
@@ -233,87 +333,106 @@ constructor(
             emptyMap()
           }
 
-        val scoredCandidates = mutableListOf<CandidateWithScore>()
-
-        for (songItem in combinedCandidates) {
-          val artistName = songItem.artists.joinToString(", ") { it.name }.trim()
-          val key = trackKeyOf(songItem.title, artistName)
-
-          val localStats = statsByKey[key]
-          val baseScore =
-            if (localStats != null) {
-              scoreStats(localStats, likedKeys, timeOfDay)
-            } else {
-              // Unplayed discovery candidate base score
-              5.0f
+        // Optional cached audio metadata for harmonic/BPM scoring.
+        val audioById = mutableMapOf<String, AudioMatchContext>()
+        if (topSeedAudio != null && database != null) {
+          for (item in combinedCandidates) {
+            runCatching {
+              database.beatInfo(item.id)?.takeIf { it.confidence >= 0.3f }?.let { info ->
+                audioById[item.id] =
+                  AudioMatchContext(
+                    bpm = info.bpm.takeIf { it > 0f },
+                    keyPitchClass = info.keyPitchClass,
+                    keyIsMinor = info.keyIsMinor,
+                  )
+              }
             }
-
-          val isSimilarTrack = key in similarTrackKeys
-          val isSimilarArtist = artistName.lowercase() in similarArtistNames
-          val leadArtist = songItem.artists.firstOrNull()?.name?.trim()?.lowercase().orEmpty()
-          val candidateGenres = genresByArtist[leadArtist].orEmpty()
-
-          val hasGenreIntersection =
-            if (userTopGenres.isNotEmpty() && candidateGenres.isNotEmpty()) {
-              candidateGenres.any { it.lowercase() in userTopGenres }
-            } else {
-              false
-            }
-
-          val matchesTopGenre = hasGenreIntersection
-          val matchesGenrePref =
-            if (userTopGenres.isNotEmpty()) {
-              hasGenreIntersection ||
-                userTopGenres.any { g ->
-                  val regex = "\\b${Regex.escape(g)}\\b".toRegex(RegexOption.IGNORE_CASE)
-                  regex.containsMatchIn(songItem.title) || regex.containsMatchIn(artistName)
-                }
-            } else {
-              false
-            }
-
-          val finalScore =
-            scoreCandidateWithExternals(
-              baseScore = baseScore,
-              isSimilarTrack = isSimilarTrack,
-              isSimilarArtist = isSimilarArtist,
-              matchesTopGenre = matchesTopGenre,
-              matchesGenrePreference = matchesGenrePref,
-            )
-
-          scoredCandidates.add(CandidateWithScore(songItem, finalScore))
+          }
         }
 
-        val sortedSongs = scoredCandidates.sortedByDescending { it.score }.map { it.song }
+        // 5. Score with calibrated formula (no double-counted genre bonus, no regex title bugs!).
+        val scoredCandidates =
+          combinedCandidates.map { songItem ->
+            val artistName = songItem.artists.joinToString(", ") { it.name }.trim()
+            val key = trackKeyOf(songItem.title, artistName)
+            val artists = splitArtistNames(artistName)
+            val leadArtist = artists.firstOrNull().orEmpty()
 
-        val finalSongs =
-          if (sortedSongs.size >= 5) {
-            sortedSongs.take(count)
+            val localStats = statsByKey[key]
+            val trackMatch = similarTrackMatch[key] ?: 0f
+            val artistMatch = artists.maxOfOrNull { similarArtistMatch[it] ?: 0f } ?: 0f
+
+            val candidateGenres = genresByArtist[leadArtist].orEmpty()
+            val genreOverlap =
+              if (userGenreWeights.isNotEmpty() && candidateGenres.isNotEmpty()) {
+                val matchedWeights = candidateGenres.mapNotNull { userGenreWeights[it.lowercase()] }
+                if (matchedWeights.isEmpty()) 0f
+                else matchedWeights.sortedDescending().take(3).average().toFloat().coerceIn(0f, 1f)
+              } else {
+                0f
+              }
+
+            RecommendationScorer.scoreCandidate(
+              song = songItem,
+              localStats = localStats,
+              isLiked = key in likedKeys,
+              similarTrackMatch = trackMatch,
+              similarArtistMatch = artistMatch,
+              genreOverlapScore = genreOverlap,
+              isFromYouTubeRelated = songItem.id in localCandidateIds,
+              seedContext = topSeedAudio,
+              candidateAudio = audioById[songItem.id],
+              nowMs = now,
+              timeOfDay = timeOfDay,
+            )
+          }
+
+        // 6. Rerank with MMR-inspired diversity, dedup, and exploration ratio.
+        val ranked =
+          RecommendationScorer.rerankWithDiversity(
+            candidates = scoredCandidates,
+            limit = count,
+            artistSpacing = 2,
+            maxPerArtist = 2,
+            minDiscoveryRatio = 0.25f,
+          )
+
+        val finalScored =
+          if (ranked.size >= 5) {
+            ranked
           } else {
-            // Fallback to local items if needed
-            val localFallbackItems =
+            val fallback =
               eligibleSeeds
                 .filter { it.videoId != null }
                 .take(count)
                 .map { stats ->
-                  SongItem(
-                    id = stats.videoId!!,
-                    title = stats.title,
-                    artists =
-                      listOf(com.music.innertube.models.Artist(name = stats.artist, id = null)),
-                    album = null,
-                    duration = null,
-                    thumbnail = stats.artworkUrl.orEmpty(),
+                  val item =
+                    SongItem(
+                      id = stats.videoId!!,
+                      title = stats.title,
+                      artists =
+                        listOf(com.music.innertube.models.Artist(name = stats.artist, id = null)),
+                      album = null,
+                      duration = null,
+                      thumbnail = stats.artworkUrl.orEmpty(),
+                    )
+                  RecommendationScorer.scoreCandidate(
+                    song = item,
+                    localStats = stats,
+                    isLiked = stats.trackKey in likedKeys,
+                    nowMs = now,
+                    timeOfDay = timeOfDay,
                   )
                 }
-            (sortedSongs + localFallbackItems).distinctBy { it.id }.take(count)
+            (ranked + fallback).distinctBy { it.song.id }.take(count)
           }
 
-        if (finalSongs.isEmpty()) {
+        if (finalScored.isEmpty()) {
           return@withContext super.generate(count)
         }
 
-        val playlistId = "local_taste_${System.currentTimeMillis()}"
+        // Reuse a stable daily-mix ID instead of leaking orphaned timestamped playlists.
+        val playlistId = "local_taste_daily_mix"
         val playlistName = "Taste Mix (${timeOfDay.replaceFirstChar { it.uppercase() }})"
 
         if (database == null && !allowNullDatabaseForTesting) {
@@ -322,8 +441,12 @@ constructor(
           )
         }
 
-        persistPlaylist(playlistId, playlistName, finalSongs)
+        _lastReasons.value =
+          finalScored.associate {
+            it.song.id to RecommendationReason(it.song.id, it.reason, it.isDiscovery)
+          }
 
+        persistPlaylist(playlistId, playlistName, finalScored.map { it.song })
         Result.success(playlistId)
       } catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e
@@ -331,4 +454,31 @@ constructor(
         super.generate(count)
       }
     }
+
+  private suspend fun buildColdStartCandidates(
+    likedIds: List<String>,
+    exclusions: Set<String>,
+  ): List<SongItem> {
+    val results = mutableListOf<SongItem>()
+    for (seedId in likedIds.take(2)) {
+      runCatching { YouTube.next(WatchEndpoint(videoId = seedId)).getOrNull() }
+        .getOrNull()
+        ?.items
+        ?.filterIsInstance<SongItem>()
+        ?.let { results.addAll(it) }
+    }
+    if (results.isEmpty()) {
+      runCatching { YouTube.home().getOrNull() }
+        .getOrNull()
+        ?.sections
+        ?.flatMap { it.items }
+        ?.filterIsInstance<SongItem>()
+        ?.let { results.addAll(it) }
+    }
+    return results
+      .distinctBy { it.id }
+      .filter { song ->
+        trackKeyOf(song.title, song.artists.joinToString(", ") { it.name }.trim()) !in exclusions
+      }
+  }
 }

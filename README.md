@@ -8,7 +8,7 @@
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-111111?style=flat-square" alt="License: GPL-3.0" /></a>
     <img src="https://img.shields.io/badge/platform-Android%208.0%2B%20(API%2026)-111111?style=flat-square" alt="Android 8.0+ (API 26)" />
-    <img src="https://img.shields.io/badge/version-1.3%20(173)-111111?style=flat-square" alt="Version 1.3 (173)" />
+    <img src="https://img.shields.io/badge/version-1.3.4%20(178)-111111?style=flat-square" alt="Version 1.3.4 (178)" />
     <img src="https://img.shields.io/badge/kotlin-2.3.10-111111?style=flat-square" alt="Kotlin 2.3.10" />
   </p>
 

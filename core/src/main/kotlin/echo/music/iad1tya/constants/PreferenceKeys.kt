@@ -44,6 +44,9 @@ enum class HapticIntensity(val label: String, val scaleFactor: Float) {
 
 val AlbumArtThemeRecoloringKey = booleanPreferencesKey("albumArtThemeRecoloring")
 val SelectedThemeColorKey = intPreferencesKey("selectedThemeColor")
+val LastDynamicThemeColorKey = intPreferencesKey("lastDynamicThemeColor")
+val EnableMoodNotificationsKey = booleanPreferencesKey("enable_mood_notifications")
+val EnableWeatherMoodNotificationsKey = booleanPreferencesKey("enable_weather_mood_notifications")
 val DarkModeKey = stringPreferencesKey("darkMode")
 val PureBlackKey = booleanPreferencesKey("pureBlack")
 val PureBlackMiniPlayerKey = booleanPreferencesKey("pureBlackMiniPlayer")

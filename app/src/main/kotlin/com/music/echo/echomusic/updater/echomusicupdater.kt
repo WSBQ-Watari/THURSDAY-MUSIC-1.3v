@@ -91,10 +91,13 @@ import echo.music.iad1tya.ui.utils.parseMarkdownToSections
 import echo.music.iad1tya.ui.utils.parseSimpleMarkdown
 import echo.music.iad1tya.ui.utils.safeOpenUri
 import java.io.File
+import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.regex.Pattern
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -661,21 +664,40 @@ fun isNewerVersion(latestVersion: String, currentVersion: String): Boolean {
 }
 
 const val UPDATE_WEBSITE_URL = "https://thursdaymusic.vercel.app"
+private const val UPDATE_MANIFEST_URL = "https://thursdaymusic.vercel.app/version.json"
 private const val GITHUB_RELEASES_API_URL =
   "https://api.github.com/repos/WSBQ-Watari/THURSDAY-MUSIC-1.3v/releases"
+private const val KEY_LAST_NOTIFIED_VERSION = "last_notified_version"
+
+fun getLastNotifiedVersion(context: Context): String {
+  val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+  return sharedPrefs.getString(KEY_LAST_NOTIFIED_VERSION, "") ?: ""
+}
+
+fun saveLastNotifiedVersion(context: Context, version: String) {
+  val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+  sharedPrefs.edit().putString(KEY_LAST_NOTIFIED_VERSION, version).apply()
+}
+
+private fun String?.toHttpsOrNull(): String? {
+  val value = this?.trim().orEmpty()
+  return value.takeIf { it.startsWith("https://") }
+}
 
 private fun formatApkSize(bytes: Long): String {
   if (bytes <= 0L) return ""
-  return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+  val mb = bytes.toDouble() / (1024.0 * 1024.0)
+  return if (mb >= 1.0) String.format(Locale.US, "%.1f MB", mb)
+  else String.format(Locale.US, "%.0f KB", bytes / 1024.0)
 }
 
 /**
  * Picks the best matching APK asset for this device's CPU ABI and app flavor (e.g. `armeabi-v7a`
- * for older 32-bit devices like Galaxy J2 Core, `arm64-v8a` for modern phones, or `universal`).
+ * for older 32-bit devices, `arm64-v8a` for modern phones, or `universal`), enforcing HTTPS URLs.
  */
 internal fun selectBestApkAsset(assets: JSONArray?): Pair<String?, String> {
   if (assets == null || assets.length() == 0) return null to ""
-  val supportedAbis = Build.SUPPORTED_ABIS.map { it.lowercase(java.util.Locale.US) }
+  val supportedAbis = Build.SUPPORTED_ABIS.map { it.lowercase(Locale.US) }
   val primaryAbi = supportedAbis.firstOrNull().orEmpty()
   val wantGms = BuildConfig.CAST_AVAILABLE
 
@@ -685,8 +707,8 @@ internal fun selectBestApkAsset(assets: JSONArray?): Pair<String?, String> {
 
   for (i in 0 until assets.length()) {
     val asset = assets.optJSONObject(i) ?: continue
-    val name = asset.optString("name", "").lowercase(java.util.Locale.US)
-    val url = asset.optString("browser_download_url", "").takeIf { it.isNotBlank() } ?: continue
+    val name = asset.optString("name", "").lowercase(Locale.US)
+    val url = asset.optString("browser_download_url", "").toHttpsOrNull() ?: continue
     if (!name.endsWith(".apk")) continue
 
     var score = 0
@@ -734,7 +756,7 @@ internal fun selectBestApkAsset(assets: JSONArray?): Pair<String?, String> {
 
 private fun extractFirstImageUrl(markdown: String?): String? {
   if (markdown.isNullOrBlank()) return null
-  val match = Regex("""!\[[^]]*]\((https?://[^)\s]+)\)""").find(markdown)
+  val match = Regex("""!\[[^]]*]\((https://[^)\s]+)\)""").find(markdown)
   return match?.groupValues?.getOrNull(1)
 }
 
@@ -787,27 +809,115 @@ fun launchApkInstaller(context: Context, file: File): Boolean {
   return true
 }
 
-private fun fetchGitHubJson(url: String): Pair<Int, String?> {
-  val conn =
-    (URL(url).openConnection() as java.net.HttpURLConnection).apply {
-      requestMethod = "GET"
-      connectTimeout = 15_000
-      readTimeout = 15_000
-      setRequestProperty("Accept", "application/vnd.github+json")
-      setRequestProperty("User-Agent", "ThursdayMusic/${BuildConfig.VERSION_NAME}")
-    }
-  return try {
-    val code = conn.responseCode
-    val body =
-      if (code in 200..299) {
-        conn.inputStream.bufferedReader().use { it.readText() }
-      } else {
-        null
+private fun parseChangelogSections(array: JSONArray?): List<ChangelogSection> {
+  if (array == null) return emptyList()
+  return buildList {
+    for (i in 0 until array.length()) {
+      val obj = array.optJSONObject(i) ?: continue
+      val title = obj.optString("title", "")
+      val itemsJson = obj.optJSONArray("items")
+      val items = buildList {
+        if (itemsJson != null) {
+          for (j in 0 until itemsJson.length()) {
+            val item = itemsJson.optString(j, "").trim()
+            if (item.isNotEmpty()) add(item)
+          }
+        }
       }
-    code to body
-  } finally {
-    conn.disconnect()
+      if (title.isNotBlank() || items.isNotEmpty()) {
+        add(ChangelogSection(title = title, items = items))
+      }
+    }
   }
+}
+
+private data class ParsedRelease(
+  val version: String,
+  val changelog: List<ChangelogSection>,
+  val size: String,
+  val releaseDate: String,
+  val description: String?,
+  val imageUrl: String?,
+  val apkUrl: String?,
+  val isBeta: Boolean,
+)
+
+private fun parseManifestJson(raw: String): ParsedRelease? =
+  runCatching {
+    val json = JSONObject(raw)
+    val rawVersion = json.optString("version", "").trim()
+    if (rawVersion.isEmpty()) return null
+    val displayVersion = rawVersion.removePrefix("v")
+    ParsedRelease(
+      version = displayVersion,
+      changelog = parseChangelogSections(json.optJSONArray("changelog")),
+      size = json.optString("size", "").trim(),
+      releaseDate = json.optString("release_date", "").trim(),
+      description = json.optString("description", "").trim().ifEmpty { null },
+      imageUrl = json.optString("image_url", "").toHttpsOrNull(),
+      apkUrl = json.optString("apk_url", "").toHttpsOrNull(),
+      isBeta = displayVersion.startsWith("b", ignoreCase = true) || json.optBoolean("prerelease", false),
+    )
+  }.getOrNull()
+
+private fun parseGitHubReleaseJson(release: JSONObject): ParsedRelease? {
+  val rawTag = release.optString("tag_name", "").trim()
+  if (rawTag.isBlank()) return null
+  val displayVersion = rawTag.removePrefix("v")
+  val rawBody = release.optString("body", "").takeIf { it.isNotBlank() }
+  val (description, sections) =
+    if (rawBody != null) parseMarkdownToSections(rawBody) else (null to emptyList())
+  val (apkUrl, size) = selectBestApkAsset(release.optJSONArray("assets"))
+  val releaseDate = formatGitHubDate(release.optString("published_at", ""))
+  val imageUrl = extractFirstImageUrl(rawBody)
+  return ParsedRelease(
+    version = displayVersion,
+    changelog = sections,
+    size = size,
+    releaseDate = releaseDate,
+    description = description,
+    imageUrl = imageUrl,
+    apkUrl = apkUrl,
+    isBeta = displayVersion.startsWith("b", ignoreCase = true) || release.optBoolean("prerelease", false),
+  )
+}
+
+/**
+ * Performs an HTTPS-only GET request with bounded timeouts and safe redirect validation so
+ * update checks never hang on stalled connections or downgrade to cleartext HTTP.
+ */
+private fun fetchHttpsJson(url: String, maxRedirects: Int = 3): Pair<Int, String?> {
+  var currentUrl = url
+  repeat(maxRedirects + 1) {
+    if (!currentUrl.startsWith("https://")) return 0 to null
+    val conn =
+      (URL(currentUrl).openConnection() as? HttpURLConnection)?.apply {
+        requestMethod = "GET"
+        connectTimeout = 10_000
+        readTimeout = 10_000
+        instanceFollowRedirects = false
+        setRequestProperty("Accept", "application/vnd.github+json, application/json")
+        setRequestProperty("User-Agent", "ThursdayMusic/${BuildConfig.VERSION_NAME}")
+      } ?: return 0 to null
+
+    try {
+      val code = conn.responseCode
+      if (code in 300..399) {
+        val location = conn.getHeaderField("Location")?.trim().orEmpty()
+        if (location.startsWith("https://")) {
+          currentUrl = location
+          return@repeat
+        }
+        return code to null
+      }
+      val body =
+        if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else null
+      return code to body
+    } finally {
+      conn.disconnect()
+    }
+  }
+  return 0 to null
 }
 
 suspend fun checkForUpdate(
@@ -826,70 +936,59 @@ suspend fun checkForUpdate(
   onError: () -> Unit,
 ) {
   val includeBeta = getBetaUpdatesSetting(context)
-  val result =
-    withContext(Dispatchers.IO) {
-      runCatching {
+  val release =
+    try {
+      withContext(Dispatchers.IO) {
+        val (_, manifestBody) = fetchHttpsJson(UPDATE_MANIFEST_URL)
+        val fromManifest = manifestBody?.let(::parseManifestJson)
+        if (fromManifest != null) return@withContext fromManifest
+
         val url =
           if (includeBeta) "$GITHUB_RELEASES_API_URL?per_page=10"
           else "$GITHUB_RELEASES_API_URL/latest"
-        val (code, body) = fetchGitHubJson(url)
-        if (code == java.net.HttpURLConnection.HTTP_NOT_FOUND) return@runCatching null
-        if (code !in 200..299 || body.isNullOrBlank()) {
-          throw IllegalStateException("GitHub releases API returned HTTP $code")
+        val (code, body) = fetchHttpsJson(url)
+        if (code == HttpURLConnection.HTTP_NOT_FOUND || code !in 200..299 || body.isNullOrBlank()) {
+          return@withContext null
         }
-        if (includeBeta) {
-          val arr = JSONArray(body)
-          (0 until arr.length())
-            .asSequence()
-            .mapNotNull { arr.optJSONObject(it) }
-            .firstOrNull { !it.optBoolean("draft", false) }
-        } else {
-          JSONObject(body)
-        }
+        val jsonObj =
+          if (includeBeta) {
+            val arr = JSONArray(body)
+            (0 until arr.length())
+              .asSequence()
+              .mapNotNull { arr.optJSONObject(it) }
+              .firstOrNull { !it.optBoolean("draft", false) }
+          } else {
+            JSONObject(body)
+          }
+        jsonObj?.let(::parseGitHubReleaseJson)
       }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w("EchoUpdater", "Failed to check for updates: ${e.message}")
+      null
     }
 
-  result.fold(
-    onSuccess = { release ->
-      if (release == null) {
-        withContext(Dispatchers.Main) {
-          onSuccess(BuildConfig.VERSION_NAME, false, emptyList(), "", "", null, null, null)
-        }
-        return
-      }
-      val tag = release.optString("tag_name", "").trim()
-      if (tag.isBlank()) {
-        withContext(Dispatchers.Main) {
-          onSuccess(BuildConfig.VERSION_NAME, false, emptyList(), "", "", null, null, null)
-        }
-        return
-      }
-      val isAvailable = isNewerVersion(tag, BuildConfig.VERSION_NAME)
-      val rawBody = release.optString("body", "").takeIf { it.isNotBlank() }
-      val (description, sections) =
-        if (rawBody != null) parseMarkdownToSections(rawBody) else (null to emptyList())
-      val (apkUrl, size) = selectBestApkAsset(release.optJSONArray("assets"))
-      val releaseDate = formatGitHubDate(release.optString("published_at", ""))
-      val imageUrl = extractFirstImageUrl(rawBody)
+  if (release == null) {
+    withContext(Dispatchers.Main) { onError() }
+    return
+  }
 
-      withContext(Dispatchers.Main) {
-        onSuccess(
-          tag,
-          isAvailable,
-          sections,
-          size,
-          releaseDate,
-          description,
-          imageUrl,
-          apkUrl,
-        )
-      }
-    },
-    onFailure = { e ->
-      Log.w("EchoUpdater", "Failed to check for updates: ${e.message}")
-      withContext(Dispatchers.Main) { onError() }
-    },
-  )
+  val isAvailable =
+    (!release.isBeta || includeBeta) && isNewerVersion(release.version, BuildConfig.VERSION_NAME)
+
+  withContext(Dispatchers.Main) {
+    onSuccess(
+      release.version,
+      isAvailable,
+      release.changelog,
+      release.size,
+      release.releaseDate,
+      release.description,
+      release.imageUrl,
+      release.apkUrl,
+    )
+  }
 }
 
 const val KEY_LAST_SEEN_CHANGELOG_VERSION = "last_seen_changelog_version"
@@ -910,30 +1009,36 @@ data class WhatsNewInfo(
 )
 
 /**
- * Looks up the release whose tag matches [currentVersion] (not necessarily the latest — the user
- * may be a version or two behind "latest" right after installing an update) and returns its
- * changelog, mirroring the parsing [checkForUpdate] does for the newest release.
+ * Looks up the release whose tag matches [currentVersion] (checking the hosted manifest first and
+ * falling back to GitHub Releases) and returns its changelog for the post-update What's New dialog.
  */
-suspend fun fetchChangelogForVersion(currentVersion: String): WhatsNewInfo? =
-  withContext(Dispatchers.IO) {
-    val clean = currentVersion.trim().removePrefix("v")
-    if (clean.isBlank()) return@withContext null
-    for (tag in listOf("v$clean", clean)) {
-      val info =
-        runCatching {
-          val (code, body) = fetchGitHubJson("$GITHUB_RELEASES_API_URL/tags/$tag")
-          if (code !in 200..299 || body.isNullOrBlank()) return@runCatching null
-          val rawBody = JSONObject(body).optString("body", "").takeIf { it.isNotBlank() }
-            ?: return@runCatching null
-          val (description, sections) = parseMarkdownToSections(rawBody)
-          if (sections.isEmpty() && description.isNullOrBlank()) null
-          else WhatsNewInfo(changelog = sections, description = description)
+suspend fun fetchChangelogForVersion(currentVersion: String): WhatsNewInfo? {
+  val cleanCurrent = currentVersion.trim().removePrefix("v")
+  if (cleanCurrent.isBlank()) return null
+  return try {
+    withContext(Dispatchers.IO) {
+      val (_, manifestBody) = fetchHttpsJson(UPDATE_MANIFEST_URL)
+      val manifest = manifestBody?.let(::parseManifestJson)
+      if (manifest != null && manifest.version.removePrefix("v") == cleanCurrent) {
+        return@withContext WhatsNewInfo(manifest.changelog, manifest.description)
+      }
+      for (tag in listOf("v$cleanCurrent", cleanCurrent)) {
+        val (code, body) = fetchHttpsJson("$GITHUB_RELEASES_API_URL/tags/$tag")
+        if (code !in 200..299 || body.isNullOrBlank()) continue
+        val parsed = runCatching { parseGitHubReleaseJson(JSONObject(body)) }.getOrNull()
+        if (parsed != null && (parsed.changelog.isNotEmpty() || !parsed.description.isNullOrBlank())) {
+          return@withContext WhatsNewInfo(parsed.changelog, parsed.description)
         }
-          .getOrNull()
-      if (info != null) return@withContext info
+      }
+      null
     }
+  } catch (e: CancellationException) {
+    throw e
+  } catch (e: Exception) {
+    Log.w("EchoUpdater", "Failed to fetch changelog for $currentVersion", e)
     null
   }
+}
 
 @Composable
 fun WhatsNewDialog(

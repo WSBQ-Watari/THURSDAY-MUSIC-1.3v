@@ -34,7 +34,7 @@ class FakeSongPlayStatsDao : SongPlayStatsDao {
   override suspend fun mostPlayedSince(sinceMillis: Long, limit: Int): List<SongPlayStatsEntity> =
     map.values
       .filter { it.lastPlayedAtMillis >= sinceMillis }
-      .sortedByDescending { it.playCount }
+      .sortedByDescending { it.totalPlayTimeMs }
       .take(limit)
 
   override suspend fun automaticDownloadCandidatesSince(

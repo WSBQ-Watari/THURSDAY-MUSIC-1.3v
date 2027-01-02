@@ -186,7 +186,9 @@ import echo.music.iad1tya.echomusic.AudioDeviceBottomSheet
 import echo.music.iad1tya.echomusic.UpdateNotificationHelper
 import echo.music.iad1tya.echomusic.updater.checkForUpdate
 import echo.music.iad1tya.echomusic.updater.getAutoUpdateCheckSetting
+import echo.music.iad1tya.echomusic.updater.getLastNotifiedVersion
 import echo.music.iad1tya.echomusic.updater.getUpdateNotificationsSetting
+import echo.music.iad1tya.echomusic.updater.saveLastNotifiedVersion
 import echo.music.iad1tya.echomusic.updater.saveUpdateAvailableState
 import echo.music.iad1tya.extensions.toEnum
 import echo.music.iad1tya.models.toMediaMetadata
@@ -602,9 +604,17 @@ class MainActivity : ComponentActivity() {
               showUpdateDialog = true
             }
 
-            if (isAvailable && getUpdateNotificationsSetting(context)) {
+            if (
+              isAvailable &&
+                getUpdateNotificationsSetting(context) &&
+                getLastNotifiedVersion(context) != latestVersion
+            ) {
               Log.d("UpdateCheck", "Posting update notification for $latestVersion")
-              UpdateNotificationHelper.showUpdateNotification(context, latestVersion)
+              val targetUrl =
+                apkUrl?.takeIf { it.startsWith("https://") } ?: "https://thursdaymusic.vercel.app"
+              if (UpdateNotificationHelper.showUpdateNotification(context, latestVersion, targetUrl)) {
+                saveLastNotifiedVersion(context, latestVersion)
+              }
             }
           },
           onError = { Log.e("UpdateCheck", "Startup check failed") },
@@ -722,46 +732,56 @@ class MainActivity : ComponentActivity() {
     var themeColor by
       rememberSaveable(stateSaver = ColorSaver) { mutableStateOf(selectedThemeColor) }
 
-    LaunchedEffect(
-      playerConnection,
-      enableAlbumArtThemeRecoloring,
-      isEffectivelyPlaying,
-      selectedThemeColor,
-    ) {
-      val connection = playerConnection
-      if (!enableAlbumArtThemeRecoloring || !isEffectivelyPlaying || connection == null) {
+    // Restore the last played song's dynamic color across restarts, and only revert to the
+    // selected theme color when dynamic album-art recoloring is disabled.
+    LaunchedEffect(enableAlbumArtThemeRecoloring, selectedThemeColor) {
+      if (!enableAlbumArtThemeRecoloring) {
         themeColor = selectedThemeColor
         return@LaunchedEffect
       }
+      val storedColorInt =
+        runCatching { context.dataStore.data.first()[LastDynamicThemeColorKey] }.getOrNull() ?: 0
+      themeColor = if (storedColorInt != 0) Color(storedColorInt) else selectedThemeColor
+    }
+
+    // Keep the last played song's dynamic theme active when playback pauses, stops, or closes.
+    LaunchedEffect(playerConnection, enableAlbumArtThemeRecoloring) {
+      val connection = playerConnection
+      if (!enableAlbumArtThemeRecoloring || connection == null) return@LaunchedEffect
 
       connection.service.currentMediaMetadata.collectLatest { song ->
+        val thumbnailUrl = song?.thumbnailUrl ?: return@collectLatest
         val artworkThemeColor =
-          if (song?.thumbnailUrl != null) {
-            try {
-              withContext(Dispatchers.IO) {
-                val result =
-                  imageLoader.execute(
-                    ImageRequest.Builder(this@MainActivity)
-                      .data(song.thumbnailUrl)
-                      .allowHardware(false)
-                      .memoryCachePolicy(CachePolicy.ENABLED)
-                      .diskCachePolicy(CachePolicy.ENABLED)
-                      .networkCachePolicy(CachePolicy.ENABLED)
-                      .crossfade(false)
-                      .build(),
-                  )
-                result.image?.toBitmap()?.extractThemeColor()
-              }
-            } catch (e: CancellationException) {
-              throw e
-            } catch (e: Exception) {
-              null
+          try {
+            withContext(Dispatchers.IO) {
+              val result =
+                imageLoader.execute(
+                  ImageRequest.Builder(this@MainActivity)
+                    .data(thumbnailUrl)
+                    .allowHardware(false)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .networkCachePolicy(CachePolicy.ENABLED)
+                    .crossfade(false)
+                    .build(),
+                )
+              result.image?.toBitmap()?.extractThemeColor()
             }
-          } else {
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
             null
           }
 
-        themeColor = artworkThemeColor ?: selectedThemeColor
+        if (artworkThemeColor != null && artworkThemeColor != Color.Unspecified) {
+          themeColor = artworkThemeColor
+          val argb = artworkThemeColor.toArgb()
+          if (argb != 0) {
+            runCatching {
+              context.dataStore.edit { prefs -> prefs[LastDynamicThemeColorKey] = argb }
+            }
+          }
+        }
       }
     }
 

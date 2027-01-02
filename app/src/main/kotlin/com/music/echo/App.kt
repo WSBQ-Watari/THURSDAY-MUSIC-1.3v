@@ -124,6 +124,8 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
 
     applicationScope.launch(Dispatchers.IO) {
       NewEpisodesWorker.schedule(this@App)
+      echo.music.iad1tya.echomusic.updater.UpdateCheckWorker.schedule(this@App)
+      echo.music.iad1tya.echomusic.notifications.MoodNotificationWorker.schedule(this@App)
     }
 
     applicationScope.launch(Dispatchers.IO) {

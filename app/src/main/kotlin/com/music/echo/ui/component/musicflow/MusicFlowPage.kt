@@ -148,17 +148,28 @@ fun MusicFlowPage(
           ),
     )
 
-    // Full-screen high-resolution crisp album art
-    AsyncImage(
-      model = song.thumbnail.resize(1920, 1920),
-      contentDescription = null,
-      contentScale = ContentScale.Crop,
+    // Full-screen high-resolution living cover art (animates even when no video canvas exists)
+    echo.music.iad1tya.ui.player.LivingCoverArt(
+      thumbnailUrl = song.thumbnail,
+      isPlaying = isCurrentPlayback && isPlaying,
+      animate = isCurrentPlayback && showCanvas,
+      isVideoCanvasActive = false,
       modifier = Modifier.fillMaxSize(),
-    )
+    ) {
+      AsyncImage(
+        model = song.thumbnail.resize(1920, 1920),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+      )
+    }
 
-    // Full-screen canvas video loop if available
+    // Full-screen canvas video loop if available (passes explicit enabled override)
     if (showCanvas && isCurrentPlayback) {
-      AmbientCanvasBackground(modifier = Modifier.fillMaxSize())
+      AmbientCanvasBackground(
+        modifier = Modifier.fillMaxSize(),
+        enabledOverride = showCanvas,
+      )
     }
 
     // 2. TOP FLOATING LYRIC PREVIEW CAPSULE (Reel Style)

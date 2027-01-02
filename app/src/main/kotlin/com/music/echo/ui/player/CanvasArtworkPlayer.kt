@@ -29,9 +29,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import com.music.innertube.YouTube
 import echo.music.iad1tya.LocalPlayerConnection
-import okhttp3.OkHttpClient
 
 private fun updateTextureTransform(
   textureView: TextureView,
@@ -54,11 +52,15 @@ private fun updateTextureTransform(
     scaleX = videoRatio / viewRatio
   }
 
-  // Cinematic letterbox cropping:
-  // Many 16:9 YouTube music videos have 2.35:1 or 2.39:1 letterbox bars.
-  // 16/9 = 1.78, active 2.35:1 picture height = 16 / 2.35 = 6.8 vs 9 -> 9 / 6.8 = 1.32x.
-  // Zooming by 1.32x crops those bars away completely while keeping the central subject focused.
-  val letterboxCrop = if (videoRatio > 1.2f) 1.32f else 1.0f
+  // Aspect-ratio-aware letterbox cropping:
+  // Leave Apple Motion 1:1 / 3:4 and Tidal 1280x1280 crisp and uncropped.
+  // Only zoom gently for 16:9 videos and 1.32x for extreme ultrawide-letterboxed sources.
+  val letterboxCrop =
+    when {
+      videoRatio > 1.95f -> 1.32f
+      videoRatio > 1.65f -> 1.12f
+      else -> 1.0f
+    }
   scaleX *= letterboxCrop
   scaleY *= letterboxCrop
 
@@ -77,6 +79,18 @@ fun CanvasArtworkPlayer(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val lifecycleResumed = rememberIsLifecycleResumed()
+  val policy =
+    remember(context) {
+      ArtworkMotionPolicy.evaluate(
+        context = context,
+        userCanvasEnabled = true,
+        dataSaverEnabled = false,
+        reduceMotion = false,
+        animationsOff = false,
+      )
+    }
+
   val primary = primaryUrl?.takeIf { it.isNotBlank() }
   val fallback = fallbackUrl?.takeIf { it.isNotBlank() }
   val initial = primary ?: fallback ?: return
@@ -86,35 +100,8 @@ fun CanvasArtworkPlayer(
   var currentVideoWidth by remember { mutableIntStateOf(0) }
   var currentVideoHeight by remember { mutableIntStateOf(0) }
 
-  val okHttpClient = remember {
-    OkHttpClient.Builder()
-      .proxy(YouTube.proxy)
-      .addInterceptor { chain ->
-        val request = chain.request()
-        val host = request.url.host
-        val isYouTubeMediaHost =
-          host.endsWith("googlevideo.com") ||
-            host.endsWith("googleusercontent.com") ||
-            host.endsWith("youtube.com") ||
-            host.endsWith("youtube-nocookie.com") ||
-            host.endsWith("ytimg.com")
-
-        if (!isYouTubeMediaHost) return@addInterceptor chain.proceed(request)
-
-        val url = request.url.toString()
-        val extraHeaders =
-          echo.music.iad1tya.utils.InnerTubeXResolver.headersFor(url)
-            ?: echo.music.iad1tya.utils.PlayerClient.forStreamUrl(url).mediaHeaders()
-
-        val builder = request.newBuilder()
-        for ((k, v) in extraHeaders) {
-          builder.header(k, v)
-        }
-
-        chain.proceed(builder.build())
-      }
-      .build()
-  }
+  val shouldPlay = isPlaying && lifecycleResumed
+  val okHttpClient = remember { CanvasArtworkResolver.sharedOkHttpClient() }
   val downloadCache = LocalPlayerConnection.current?.service?.downloadCache
   val mediaSourceFactory =
     remember(okHttpClient, downloadCache) {
@@ -137,7 +124,13 @@ fun CanvasArtworkPlayer(
   val exoPlayer = remember {
     ExoPlayer.Builder(context).setMediaSourceFactory(mediaSourceFactory).build().apply {
       trackSelectionParameters =
-        trackSelectionParameters.buildUpon().setForceHighestSupportedBitrate(true).build()
+        trackSelectionParameters.buildUpon().apply {
+          if (policy.allowHighBitrateVideo) {
+            setForceHighestSupportedBitrate(true)
+          } else {
+            setMaxVideoSize(720, 720)
+          }
+        }.build()
       setAudioAttributes(
         AudioAttributes.Builder()
           .setUsage(C.USAGE_MEDIA)
@@ -148,13 +141,13 @@ fun CanvasArtworkPlayer(
       videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
       volume = 0f
       repeatMode = Player.REPEAT_MODE_ONE
-      playWhenReady = isPlaying
+      playWhenReady = shouldPlay
     }
   }
 
-  LaunchedEffect(isPlaying) {
-    if (exoPlayer.playWhenReady != isPlaying) {
-      exoPlayer.playWhenReady = isPlaying
+  LaunchedEffect(shouldPlay) {
+    if (exoPlayer.playWhenReady != shouldPlay) {
+      exoPlayer.playWhenReady = shouldPlay
     }
   }
 
@@ -229,7 +222,7 @@ fun CanvasArtworkPlayer(
     isVideoReady = false
     exoPlayer.setMediaItem(mediaItem)
     exoPlayer.prepare()
-    exoPlayer.playWhenReady = isPlaying
+    exoPlayer.playWhenReady = shouldPlay
   }
 
   DisposableEffect(exoPlayer) { onDispose { exoPlayer.release() } }
@@ -237,7 +230,7 @@ fun CanvasArtworkPlayer(
   val alpha by
     animateFloatAsState(
       targetValue = if (isVideoReady) 1f else 0f,
-      animationSpec = tween(durationMillis = 300),
+      animationSpec = tween(durationMillis = 500),
       label = "canvasAlpha",
     )
 
